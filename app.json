@@ -1,0 +1,65 @@
+{
+  "expo": {
+    "name": "RADIUS",
+    "slug": "radius",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/icon.png",
+    "scheme": "radius",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#080808",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#080808",
+        "foregroundImage": "./assets/images/android-icon-foreground.png",
+        "monochromeImage": "./assets/images/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "allowBackup": false,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO"
+      ],
+      "package": "com.radius.mobile",
+      "versionCode": 1
+    },
+    "web": {
+      "output": "server",
+      "favicon": "./assets/images/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#000000",
+          "image": "./public/brand/radius-logo.png",
+          "imageWidth": 184,
+          "resizeMode": "contain",
+          "dark": {
+            "backgroundColor": "#000000",
+            "image": "./public/brand/radius-logo.png",
+            "imageWidth": 184,
+            "resizeMode": "contain"
+          }
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow RADIUS to read your photos so you can add a picture to your profile.",
+          "cameraPermission": "Allow RADIUS to use the camera so you can take a profile picture.",
+          "microphonePermission": false
+        }
+      ],
+      "expo-video",
+      "./plugins/withAndroidCmakeObjectPath"
+    ],
+    "experiments": {
+      "typedRoutes": true,
+      "reactCompiler": true
+    }
+  }
+}

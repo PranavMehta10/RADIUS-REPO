@@ -1,0 +1,166 @@
+import type { BusinessAccount, DemoOrder, UserProfile } from '@/types';
+import { dateFromOffset } from '@/lib/utils';
+import { BUSINESSES } from './businesses';
+import { images } from './images';
+
+export const USER_PROFILE: UserProfile = {
+  name: 'Aarav Mehta',
+  email: 'aarav.mehta@example.com',
+  phone: '+91 98765 43210',
+  avatar: images.avatar2,
+  memberSince: '2024',
+  tier: 'Radius Gold',
+  points: 1240,
+  nextTierPoints: 2000,
+  city: 'Panchkula',
+};
+
+export const INITIAL_BOOKINGS = [
+  {
+    id: 'booking-seed-1',
+    businessId: 'miso-and-ember',
+    businessName: 'Miso & Ember',
+    date: dateFromOffset(3),
+    dateLabel: 'Sat, 15 Nov',
+    time: '8:00 PM',
+    guests: 2,
+    guestName: 'Aarav Mehta',
+    phone: '+91 98765 43210',
+    occasion: 'Date night',
+    notes: 'Rooftop if available, please.',
+    status: 'confirmed' as const,
+    code: 'RDS-8421',
+    createdAt: new Date().toISOString(),
+    demo: true as const,
+  },
+  {
+    id: 'booking-seed-2',
+    businessId: 'nocturne',
+    businessName: 'Nocturne',
+    date: dateFromOffset(-12),
+    dateLabel: 'Fri, 31 Oct',
+    time: '9:30 PM',
+    guests: 4,
+    guestName: 'Aarav Mehta',
+    phone: '+91 98765 43210',
+    occasion: 'Friends',
+    notes: '',
+    status: 'completed' as const,
+    code: 'RDS-6104',
+    createdAt: new Date().toISOString(),
+    demo: true as const,
+  },
+  {
+    id: 'booking-seed-3',
+    businessId: 'cafe-lumen',
+    businessName: 'Café Lumen',
+    date: dateFromOffset(-35),
+    dateLabel: 'Sat, 4 Oct',
+    time: '11:00 AM',
+    guests: 2,
+    guestName: 'Aarav Mehta',
+    phone: '+91 98765 43210',
+    occasion: '',
+    notes: '',
+    status: 'completed' as const,
+    code: 'RDS-4492',
+    createdAt: new Date().toISOString(),
+    demo: true as const,
+  },
+];
+
+export const DEMO_ORDERS: DemoOrder[] = [
+  {
+    id: 'order-1028',
+    businessId: 'cafe-lumen',
+    businessName: 'Café Lumen',
+    items: 'Flat white × 2 · Cardamom bun × 2',
+    dateLabel: '18 Oct · 10:42 AM',
+    total: 840,
+    status: 'Collected',
+  },
+  {
+    id: 'order-0931',
+    businessId: 'koko-and-co',
+    businessName: 'Koko & Co.',
+    items: 'Pistachio tart · Malted chocolate cake',
+    dateLabel: '2 Oct · 4:18 PM',
+    total: 720,
+    status: 'Collected',
+  },
+];
+
+export const BUSINESS_ACCOUNT: BusinessAccount = {
+  businessId: 'miso-and-ember',
+  name: 'Miso & Ember',
+  tagline: 'Fire, smoke and a little theatre',
+  description:
+    'A warm, low-lit room built around an open fire kitchen. Miso & Ember pairs Japanese precision with the generosity of a neighbourhood dinner party.',
+  category: 'Restaurant',
+  cuisine: 'Modern Pan-Asian',
+  address: 'SCO 12, Sector 6 Market, Panchkula, Haryana 134109',
+  phone: '+91 172 400 2211',
+  costForTwo: 1800,
+  cover: images.miso,
+  instagram: '@misoandember',
+  hours: 'Mon – Sun · 12:00 PM – 11:30 PM',
+  facilities: ['Wi-Fi', 'Parking', 'Outdoor seating', 'Vegetarian', 'Full bar', 'Valet'],
+  menu: BUSINESSES.find((business) => business.id === 'miso-and-ember')?.menu,
+  offers: [
+    {
+      id: 'account-offer-1',
+      title: '20% off the tasting menu',
+      detail: 'Sunday to Thursday, 7–9 PM. Dine-in only, one per table.',
+      badge: 'DEMO OFFER',
+    },
+    {
+      id: 'account-offer-2',
+      title: 'Complimentary dessert',
+      detail: 'With any two mains booked through RADIUS.',
+      badge: 'RADIUS EXCLUSIVE',
+    },
+  ],
+};
+
+export const DEMO_RESERVATIONS = [
+  {
+    id: 'res-1',
+    guest: 'Simran Kohli',
+    guests: 2,
+    time: '8:00 PM',
+    date: 'Today',
+    status: 'pending' as const,
+    note: 'Anniversary · prefers a quiet table',
+    initials: 'SK',
+  },
+  {
+    id: 'res-2',
+    guest: 'Nikhil Arora',
+    guests: 4,
+    time: '8:30 PM',
+    date: 'Today',
+    status: 'confirmed' as const,
+    note: 'One vegetarian guest',
+    initials: 'NA',
+  },
+  {
+    id: 'res-3',
+    guest: 'Ritika Bansal',
+    guests: 6,
+    time: '9:00 PM',
+    date: 'Today',
+    status: 'confirmed' as const,
+    note: 'Birthday · cake at 9:30',
+    initials: 'RB',
+  },
+  {
+    id: 'res-4',
+    guest: 'Dev Malhotra',
+    guests: 2,
+    time: '9:15 PM',
+    date: 'Tomorrow',
+    status: 'pending' as const,
+    note: 'First visit',
+    initials: 'DM',
+  },
+];
