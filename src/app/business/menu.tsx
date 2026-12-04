@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -19,12 +19,24 @@ import { Button, IconButton } from '@/components/ui/Button';
 import { Chip } from '@/components/ui/Chip';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { FormField } from '@/components/ui/FormField';
+import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
 import { useApp } from '@/lib/AppContext';
+import {
+  createMenuItem,
+  createMenuSection,
+  deleteMenuItem,
+  loadMenu,
+  updateMenuItem,
+  uploadBusinessMedia,
+  type LoadedMenuSection,
+  type MenuItemInput,
+} from '@/lib/businessApi';
+import { useMyBusinesses } from '@/lib/useBusinesses';
 import { useRequireAuth } from '@/lib/useRequireAuth';
 import { formatCost, formatPortion, formatServings, QUANTITY_UNITS } from '@/lib/utils';
 import { colors, fonts, radii, spacing } from '@/theme';
-import type { ImageRef, MenuItem, MenuSection, QuantityUnit } from '@/types';
+import type { ImageRef, MenuItem, QuantityUnit } from '@/types';
 
 interface DraftItem {
   id: string;
@@ -33,6 +45,8 @@ interface DraftItem {
   description: string;
   price: string;
   image?: ImageRef;
+  /** Storage path of an already published dish photo, kept across edits. */
+  imagePath?: string | null;
   quantity: string;
   unit: QuantityUnit;
   servings: string;
@@ -52,16 +66,55 @@ export default function BusinessMenuScreen() {
   const insets = useSafeAreaInsets();
   // Menu editing belongs to the venue owner's signed-in account.
   const { ready } = useRequireAuth('/business/menu');
-  const { businessAccount, updateBusinessAccount, haptic } = useApp();
+  const { haptic } = useApp();
   const { showToast } = useToast();
+  // The signed-in owner's own listing; RLS only returns venues they belong to.
+  // A published venue is the one whose menu guests can actually see.
+  const { businesses: myBusinesses, status: businessesStatus } = useMyBusinesses();
+  const listing =
+    myBusinesses.find((business) => business.status === 'published') ?? myBusinesses[0] ?? null;
+  const businessId = listing?.id;
 
-  const sections = useMemo(
-    () => businessAccount.menu ?? [],
-    [businessAccount.menu],
-  );
+  const [sections, setSections] = useState<LoadedMenuSection[]>([]);
+  const [menuState, setMenuState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [menuError, setMenuError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [draft, setDraft] = useState<DraftItem | null>(null);
   const [newSectionOpen, setNewSectionOpen] = useState(false);
   const [sectionName, setSectionName] = useState('');
+
+  const refresh = useCallback(async () => {
+    if (!businessId) return;
+    const rows = await loadMenu(businessId);
+    setSections(rows);
+    setMenuError(null);
+    setMenuState('ready');
+  }, [businessId]);
+
+  useEffect(() => {
+    if (!businessId) return;
+    let alive = true;
+    loadMenu(businessId)
+      .then((rows) => {
+        if (alive) {
+          setSections(rows);
+          setMenuError(null);
+          setMenuState('ready');
+        }
+      })
+      .catch((error: unknown) => {
+        if (alive) {
+          setMenuError(error instanceof Error ? error.message : 'Could not load your menu.');
+          setMenuState('error');
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [businessId]);
+
+  const menuLoading =
+    businessesStatus === 'loading' || (businessId ? menuState === 'loading' : false);
 
   const totalItems = useMemo(
     () => sections.reduce((sum, section) => sum + section.items.length, 0),
@@ -83,6 +136,7 @@ export default function BusinessMenuScreen() {
   };
 
   const openEdit = (sectionId: string, item: MenuItem) => {
+    const section = sections.find((row) => row.id === sectionId);
     setDraft({
       id: item.id,
       sectionId,
@@ -90,6 +144,7 @@ export default function BusinessMenuScreen() {
       description: item.description ?? '',
       price: String(item.price),
       image: item.image,
+      imagePath: section?.itemImagePaths[item.id] ?? null,
       quantity: item.quantity != null ? String(item.quantity) : '',
       unit: item.unit ?? 'g',
       servings: item.servings != null ? String(item.servings) : '',
@@ -97,8 +152,11 @@ export default function BusinessMenuScreen() {
     });
   };
 
-  const save = () => {
-    if (!draft) return;
+  const save = async () => {
+    if (!draft || !businessId) return;
+    const section = sections.find((row) => row.id === draft.sectionId);
+    if (!section) return;
+
     const name = draft.name.trim();
     const price = Number(draft.price.replace(/[^0-9.]/g, ''));
     if (name.length < 2 || !price) {
@@ -106,71 +164,86 @@ export default function BusinessMenuScreen() {
       return;
     }
 
-    const item: MenuItem = {
-      id: draft.id,
+    const input: MenuItemInput = {
       name,
-      description: draft.description.trim() || undefined,
+      description: draft.description.trim() || null,
       price: Math.round(price),
-      image: draft.image,
-      tags: [],
+      isAvailable: true,
+      isSignature: false,
+      imagePath: draft.imagePath ?? null,
     };
 
     if (draft.portion.trim()) {
-      item.portion = draft.portion.trim();
+      input.portionLabel = draft.portion.trim();
     } else {
       const quantity = Number(draft.quantity);
       if (draft.quantity.trim() && quantity > 0) {
-        item.quantity = quantity;
-        item.unit = draft.unit;
+        input.portionQuantity = quantity;
+        input.portionUnit = draft.unit;
       }
     }
 
     const servings = Number(draft.servings);
-    if (draft.servings.trim() && servings > 0) item.servings = servings;
+    if (draft.servings.trim() && servings > 0) input.servings = servings;
 
-    const next: MenuSection[] = sections.map((section) => {
-      if (section.id !== draft.sectionId) return section;
-      const exists = section.items.some((existing) => existing.id === draft.id);
-      return {
-        ...section,
-        items: exists
-          ? section.items.map((existing) => (existing.id === draft.id ? item : existing))
-          : [...section.items, item],
-      };
-    });
-
-    updateBusinessAccount({ menu: next });
-    haptic('success');
-    showToast('Menu updated on this device', 'success');
-    setDraft(null);
+    setSaving(true);
+    try {
+      // A newly picked photo lives on the device until it is uploaded.
+      if (draft.image && typeof draft.image === 'string' && !/^https?:/i.test(draft.image)) {
+        input.imagePath = await uploadBusinessMedia(businessId, draft.image, 'menu');
+      }
+      const exists = section.items.some((item) => item.id === draft.id);
+      if (exists) {
+        await updateMenuItem(draft.id, input);
+      } else {
+        await createMenuItem(businessId, section.id, input, section.items.length);
+      }
+      await refresh();
+      haptic('success');
+      showToast('Menu updated on RADIUS', 'success');
+      setDraft(null);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not save the dish');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const remove = () => {
-    if (!draft) return;
-    const next = sections.map((section) => ({
-      ...section,
-      items: section.items.filter((item) => item.id !== draft.id),
-    }));
-    updateBusinessAccount({ menu: next });
-    haptic('medium');
-    showToast('Dish removed from the menu');
-    setDraft(null);
+  const remove = async () => {
+    if (!draft || !businessId) return;
+    setSaving(true);
+    try {
+      await deleteMenuItem(draft.id);
+      await refresh();
+      haptic('medium');
+      showToast('Dish removed from the menu');
+      setDraft(null);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not remove the dish');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const addSection = () => {
+  const addSection = async () => {
+    if (!businessId) return;
     const name = sectionName.trim();
     if (name.length < 2) {
       showToast('Give the section a name');
       return;
     }
-    const next: MenuSection[] = [
-      ...sections,
-      { id: createId('section'), name, items: [] },
-    ];
-    updateBusinessAccount({ menu: next });
-    setSectionName('');
-    setNewSectionOpen(false);
-    showToast('Section added', 'success');
+    setSaving(true);
+    try {
+      await createMenuSection(businessId, name, sections.length);
+      await refresh();
+      setSectionName('');
+      setNewSectionOpen(false);
+      showToast('Section added', 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not add the section');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const pickImage = async () => {
@@ -215,16 +288,20 @@ export default function BusinessMenuScreen() {
         <View style={styles.headerCopy}>
           <AppText variant="title">Menu</AppText>
           <AppText style={styles.headerHint}>
-            {totalItems} DISHES · STORED ON DEVICE
+            {totalItems} DISHES · LIVE ON RADIUS
           </AppText>
         </View>
-        <IconButton
-          icon="add"
-          size={40}
-          variant="glass"
-          accessibilityLabel="Add a section"
-          onPress={() => setNewSectionOpen(true)}
-        />
+        {businessId ? (
+          <IconButton
+            icon="add"
+            size={40}
+            variant="glass"
+            accessibilityLabel="Add a section"
+            onPress={() => setNewSectionOpen(true)}
+          />
+        ) : (
+          <View style={styles.headerSpacer} />
+        )}
       </View>
 
       <ScrollView
@@ -245,7 +322,27 @@ export default function BusinessMenuScreen() {
           </AppText>
         </View>
 
-        {sections.length === 0 ? (
+        {menuLoading ? (
+          <View style={styles.section}>
+            <Skeleton width={150} height={16} borderRadius={6} />
+            <Skeleton height={120} borderRadius={18} />
+            <Skeleton height={120} borderRadius={18} />
+          </View>
+        ) : !businessId ? (
+          businessesStatus === 'error' ? (
+            <EmptyState
+              icon="alert-circle-outline"
+              title="Could not load your listing"
+              message="Check your connection, then reopen this screen."
+            />
+          ) : (
+            <EmptyState
+              icon="storefront-outline"
+              title="No live listing"
+              message="A published RADIUS listing is needed before a menu can go live."
+            />
+          )
+        ) : sections.length === 0 ? (
           <EmptyState
             icon="restaurant-outline"
             title="No menu yet"
@@ -326,11 +423,19 @@ export default function BusinessMenuScreen() {
           ))
         )}
 
+        {menuError ? (
+          <View style={styles.demoNote}>
+            <Ionicons name="alert-circle-outline" size={14} color={colors.danger} />
+            <AppText style={styles.demoText}>{menuError}</AppText>
+            <Button label="Retry" size="sm" variant="secondary" onPress={() => void refresh()} />
+          </View>
+        ) : null}
+
         <View style={styles.demoNote}>
-          <Ionicons name="flask-outline" size={14} color={colors.textMuted} />
+          <Ionicons name="cloud-upload-outline" size={14} color={colors.textMuted} />
           <AppText style={styles.demoText}>
-            Menu edits are stored on this device for the demonstration. Portion sizes are only shown
-            when the venue publishes one.
+            Menu edits are saved to your RADIUS listing. Portion sizes are only shown when the venue
+            publishes one.
           </AppText>
         </View>
       </ScrollView>
@@ -434,8 +539,21 @@ export default function BusinessMenuScreen() {
               hint="Leave empty if the dish is served to one person."
             />
 
-            <Button label="Save dish" icon="checkmark" fullWidth onPress={save} />
-            <Button label="Remove dish" variant="danger" fullWidth onPress={remove} />
+            <Button
+              label="Save dish"
+              icon="checkmark"
+              fullWidth
+              loading={saving}
+              disabled={saving}
+              onPress={() => void save()}
+            />
+            <Button
+              label="Remove dish"
+              variant="danger"
+              fullWidth
+              disabled={saving}
+              onPress={() => void remove()}
+            />
           </ScrollView>
         ) : null}
       </BottomSheet>
@@ -453,7 +571,14 @@ export default function BusinessMenuScreen() {
             placeholder="Small plates"
             maxLength={40}
           />
-          <Button label="Add section" icon="checkmark" fullWidth onPress={addSection} />
+          <Button
+            label="Add section"
+            icon="checkmark"
+            fullWidth
+            loading={saving}
+            disabled={saving}
+            onPress={() => void addSection()}
+          />
         </View>
       </BottomSheet>
     </KeyboardAvoidingView>
@@ -481,6 +606,9 @@ const styles = StyleSheet.create({
     fontSize: 6.5,
     letterSpacing: 0.9,
     color: colors.accentHot,
+  },
+  headerSpacer: {
+    width: 40,
   },
   content: {
     paddingTop: 12,

@@ -8,54 +8,53 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { DestinationSearchBar } from '@/components/explore/DestinationSearchBar';
-import { EditorialFeature } from '@/components/explore/EditorialFeature';
-import { EventCard } from '@/components/explore/EventCard';
-import { OfferBanner } from '@/components/explore/OfferBanner';
-import { PopularCard } from '@/components/explore/PopularCard';
+import { PosterCard } from '@/components/poster/PosterCard';
 import { AppText } from '@/components/ui/AppText';
+import { PillNav } from '@/components/ui/PillNav';
 import { ProfileAvatar } from '@/components/ui/ProfileAvatar';
-import { IconButton } from '@/components/ui/Button';
-import { Chip } from '@/components/ui/Chip';
-import { SectionHeader } from '@/components/ui/SectionHeader';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Wordmark } from '@/components/ui/Wordmark';
 import { useToast } from '@/components/ui/Toast';
-import { BUSINESSES, getBusiness } from '@/data/businesses';
-import { EVENTS } from '@/data/posts';
 import { useApp } from '@/lib/AppContext';
+import { usePublishedBusinesses } from '@/lib/usePublicBusiness';
 import { distanceKm } from '@/lib/utils';
-import { colors, fonts, layout, radii, spacing } from '@/theme';
+import { colors, fonts, layout, posters, radii, spacing } from '@/theme';
 import type { CategoryId } from '@/types';
 
-const EXPLORE_CATEGORIES: { id: CategoryId | 'all'; label: string }[] = [
-  { id: 'all', label: 'All' },
+type ExploreFilter = CategoryId | 'all' | 'events';
+
+const EXPLORE_FILTERS: { id: ExploreFilter; label: string }[] = [
+  { id: 'all', label: 'For you' },
   { id: 'restaurants', label: 'Restaurants' },
   { id: 'cafes', label: 'Cafés' },
   { id: 'bars', label: 'Nightlife' },
+  { id: 'events', label: 'Events' },
   { id: 'concerts', label: 'Events' },
-  { id: 'activities', label: 'Activities' },
-  { id: 'entertainment', label: 'Entertainment' },
-  { id: 'workshops', label: 'Workshops' },
+  { id: 'activities', label: 'Experiences' },
 ];
+
+function monthAndDay(date: Date) {
+  return {
+    day: String(date.getDate()).padStart(2, '0'),
+    month: date.toLocaleString('en-IN', { month: 'short' }).toUpperCase(),
+    weekday: date.toLocaleString('en-IN', { weekday: 'long' }).toUpperCase(),
+  };
+}
 
 export default function ExploreScreen() {
   const { location, hydrated, profile, preferences, recentlyViewedIds } = useApp();
   const { showToast } = useToast();
   const insets = useSafeAreaInsets();
-  const [loading, setLoading] = useState(true);
+  const { width: windowWidth } = useWindowDimensions();
+  const { businesses, loading, error: businessError, reload } = usePublishedBusinesses();
   const [refreshing, setRefreshing] = useState(false);
-  const [activeCategory, setActiveCategory] = useState<CategoryId | 'all'>('all');
+  const [activeFilter, setActiveFilter] = useState<ExploreFilter>('all');
   const [fade] = useState(() => new Animated.Value(0));
-
-  useEffect(() => {
-    const timer = setTimeout(() => setLoading(false), 520);
-    return () => clearTimeout(timer);
-  }, []);
 
   useEffect(() => {
     if (loading) return;
@@ -66,72 +65,68 @@ export default function ExploreScreen() {
     }).start();
   }, [fade, loading]);
 
-  const nearby = useMemo(
+  useEffect(() => {
+    // Navigate to Events screen when 'events' filter is selected,
+    // reusing the existing Events screen without duplicate listings.
+    if (activeFilter === 'events') {
+      void router.push('/events');
+    }
+  }, [activeFilter, router]);
+
+  const screenWidth = Math.min(windowWidth, layout.maxWidth);
+  const horizontalPadding = spacing.lg;
+  // The hero poster runs almost edge to edge; the next poster peeks in by 44dp.
+  const heroWidth = Math.max(240, screenWidth - horizontalPadding - 52);
+  const heroHeight = Math.round(heroWidth / posters.heroAspect);
+  const railWidth = Math.round(Math.min(182, screenWidth * 0.44));
+  const railHeight = Math.round(railWidth / posters.railAspect);
+
+  const filtered = useMemo(
     () =>
-      BUSINESSES.filter((business) =>
-        activeCategory === 'all'
-          ? true
-          : business.categoryId === activeCategory ||
-            (activeCategory === 'concerts' &&
-              ['concerts', 'comedy', 'movies'].includes(business.categoryId)),
-      )
+      businesses
+        .filter((business) =>
+          activeFilter === 'all'
+            ? true
+            : business.categoryId === activeFilter ||
+              (activeFilter === 'concerts' &&
+                ['concerts', 'comedy', 'movies'].includes(business.categoryId)),
+        )
         .map((business) => ({ business, distance: distanceKm(business, location) }))
         .sort((a, b) => a.distance - b.distance),
-    [activeCategory, location],
+    [activeFilter, businesses, location],
   );
 
-  const popular = nearby.slice(0, 8);
-
-  const trending = useMemo(
-    () =>
-      BUSINESSES.filter((business) => business.trending || business.hiddenGem)
-        .sort((a, b) => b.rating - a.rating)
-        .slice(0, 8),
-    [],
-  );
-
-  const featured = useMemo(
-    () => BUSINESSES.find((business) => business.featured) ?? BUSINESSES[0],
-    [],
-  );
-
-  const supporting = useMemo(
-    () =>
-      BUSINESSES.filter(
-        (business) =>
-          business.id !== featured.id &&
-          ['restaurants', 'cafes', 'bars', 'activities'].includes(business.categoryId),
-      ).slice(0, 6),
-    [featured.id],
-  );
-
+  const heroPosters = filtered.slice(0, 5);
   const recentlyViewed = useMemo(
     () =>
       recentlyViewedIds
-        .map((id) => getBusiness(id))
+        .map((id) => businesses.find((business) => business.id === id))
         .filter((business): business is NonNullable<typeof business> => Boolean(business))
-        .slice(0, 8),
-    [recentlyViewedIds],
+        .slice(0, 6),
+    [businesses, recentlyViewedIds],
+  );
+  const moreNearby = useMemo(
+    () => [...filtered].sort((a, b) => b.business.rating - a.business.rating).slice(0, 8),
+    [filtered],
   );
 
-  const offerPick = useMemo(() => {
-    const source =
-      BUSINESSES.find((business) => business.hiddenGem && business.offers.length > 0) ??
-      BUSINESSES.find((business) => business.offers.length > 0) ??
-      featured;
-    return { business: source, offer: source.offers[0] };
-  }, [featured]);
+  const today = useMemo(() => monthAndDay(new Date()), []);
+  const placeCount = filtered.length;
 
-  const onRefresh = () => {
+  const onRefresh = async () => {
     setRefreshing(true);
-    setTimeout(() => {
+    try {
+      await reload();
+      showToast('Discoveries refreshed', 'success');
+    } catch {
+      showToast('Could not refresh places');
+    } finally {
       setRefreshing(false);
-      showToast('Recommendations refreshed', 'success');
-    }, 900);
+    }
   };
 
-  if (loading || !hydrated) {
-    return <ExploreSkeleton />;
+  if (!hydrated || (loading && businesses.length === 0)) {
+    return <ExploreSkeleton heroWidth={heroWidth} heroHeight={heroHeight} topInset={insets.top} />;
   }
 
   return (
@@ -147,168 +142,194 @@ export default function ExploreScreen() {
             progressBackgroundColor={colors.surface}
           />
         }
-        contentContainerStyle={{ paddingBottom: layout.tabBarContentInset + 28 }}>
+        contentContainerStyle={{ paddingBottom: layout.tabBarContentInset + 24 }}>
         <Animated.View style={{ opacity: fade }}>
-          <View style={[styles.topBar, { paddingTop: Math.max(insets.top, 14) + 2 }]}>
+          <View style={[styles.topBar, { paddingTop: Math.max(insets.top, 14) + 4 }]}>
             <Wordmark size="sm" />
             <View style={styles.topActions}>
-              <View style={styles.notificationWrap}>
-                <IconButton
-                  icon="notifications-outline"
-                  size={38}
-                  iconSize={17}
-                  variant="glass"
-                  accessibilityLabel="Notifications"
-                  onPress={() => router.push('/notifications')}
-                />
+              <Pressable
+                accessibilityRole="search"
+                accessibilityLabel="Search places"
+                hitSlop={6}
+                onPress={() => router.push('/search')}
+                style={({ pressed }) => [styles.searchPill, pressed && styles.pressed]}>
+                <Ionicons name="search" size={14} color={colors.text} />
+                <AppText style={styles.searchPillLabel}>Search</AppText>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Change destination"
+                hitSlop={6}
+                onPress={() => router.push('/location')}
+                style={({ pressed }) => [styles.iconPill, pressed && styles.pressed]}>
+                <Ionicons name="locate-outline" size={16} color={colors.text} />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Notifications"
+                hitSlop={6}
+                onPress={() => router.push('/notifications')}
+                style={({ pressed }) => [styles.iconPill, pressed && styles.pressed]}>
+                <Ionicons name="notifications-outline" size={16} color={colors.text} />
                 {preferences.notifications ? <View style={styles.notificationDot} /> : null}
-              </View>
+              </Pressable>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={`Open your profile, ${profile.name}`}
+                hitSlop={6}
                 onPress={() => router.push('/profile')}
                 style={styles.avatarWrap}>
-                <ProfileAvatar size={38} />
+                <ProfileAvatar size={34} />
               </Pressable>
             </View>
           </View>
 
-          <View style={styles.searchWrap}>
-            <DestinationSearchBar />
+          <View style={styles.pillNav}>
+            <PillNav
+              items={EXPLORE_FILTERS}
+              value={activeFilter}
+              onChange={setActiveFilter}
+              contentPadding={horizontalPadding}
+            />
           </View>
 
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.pillsRow}>
-            {EXPLORE_CATEGORIES.map((category) => (
-              <Chip
-                key={category.id}
-                label={category.label}
-                size="sm"
-                active={activeCategory === category.id}
-                onPress={() => setActiveCategory(category.id)}
-              />
-            ))}
-          </ScrollView>
-
-          <View style={styles.section}>
-            <SectionHeader
-              compact
-              title="Popular near you"
-              actionLabel="See all"
-              onAction={() => router.push('/search')}
-            />
-            {popular.length > 0 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.rail}>
-                {popular.map(({ business }) => (
-                  <PopularCard key={business.id} business={business} width={236} height={310} />
-                ))}
-              </ScrollView>
-            ) : (
-              <View style={styles.emptyRail}>
-                <AppText style={styles.emptyRailText}>
-                  Nothing in that category near {location.area} yet.
+          {/* Oversized editorial date, set in the condensed display face. */}
+          <View style={[styles.dateBlock, { paddingHorizontal: horizontalPadding }]}>
+            <AppText style={styles.dateWeekday} numberOfLines={1}>
+              {today.weekday} · {location.area.toUpperCase()}
+            </AppText>
+            <View style={styles.dateRow}>
+              <AppText style={styles.dateText}>
+                {today.day} {today.month}
+              </AppText>
+              <View style={styles.countPill}>
+                <View style={styles.countDot} />
+                <AppText style={styles.countText}>
+                  {placeCount} {placeCount === 1 ? 'PLACE' : 'PLACES'}
                 </AppText>
               </View>
-            )}
+            </View>
           </View>
 
-          <View style={styles.section}>
-            <SectionHeader
-              compact
-              title="Featured experiences"
-              actionLabel="See all"
-              onAction={() => router.push('/search')}
-            />
-            <EditorialFeature business={featured} supporting={supporting} />
-          </View>
-
-          {offerPick.offer ? (
-            <View style={styles.section}>
-              <SectionHeader compact title="Special offers" />
-              <OfferBanner
-                title={offerPick.offer.title}
-                detail={offerPick.offer.detail}
-                badge={offerPick.offer.badge ?? 'DEMO OFFER'}
-                businessId={offerPick.business.id}
-              />
+          {businessError ? (
+            <View style={styles.errorCard}>
+              <AppText style={styles.errorText}>
+                We could not load places right now. Check your connection and try again.
+              </AppText>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => void reload()}
+                style={({ pressed }) => [styles.retry, pressed && styles.pressed]}>
+                <AppText style={styles.retryText}>TRY AGAIN</AppText>
+              </Pressable>
             </View>
           ) : null}
 
-          <View style={styles.section}>
-            <SectionHeader
-              compact
-              title="Trending places"
-              actionLabel="See all"
-              onAction={() => router.push('/search?sort=popularity')}
-            />
+          {heroPosters.length > 0 ? (
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.rail}>
-              {trending.map((business) => (
-                <PopularCard
+              decelerationRate="fast"
+              snapToInterval={heroWidth + posters.railGap}
+              snapToAlignment="start"
+              disableIntervalMomentum
+              contentContainerStyle={styles.heroRail}>
+              {heroPosters.map(({ business }) => (
+                <PosterCard
                   key={business.id}
                   business={business}
-                  width={206}
-                  height={264}
-                  compact
+                  width={heroWidth}
+                  height={heroHeight}
+                  size="hero"
                 />
               ))}
             </ScrollView>
-          </View>
+          ) : (
+            <View style={[styles.emptyCard, { marginHorizontal: horizontalPadding }]}>
+              <Ionicons name="moon-outline" size={22} color={colors.textMuted} />
+              <AppText style={styles.emptyTitle}>Nothing here yet</AppText>
+              <AppText style={styles.emptyText}>
+                No published places in this filter near {location.area}. Try another category or
+                change your destination.
+              </AppText>
+            </View>
+          )}
 
-          {recentlyViewed.length > 0 ? (
+          {moreNearby.length > 0 ? (
             <View style={styles.section}>
-              <SectionHeader
-                compact
-                title="Recently explored"
-                actionLabel="See all"
-                onAction={() => router.push('/me/saved')}
-              />
+              <View style={styles.sectionHeader}>
+                <View>
+                  <AppText style={styles.sectionEyebrow}>Also worth your night</AppText>
+                  <AppText style={styles.sectionTitle}>More nearby</AppText>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => router.push('/search')}
+                  hitSlop={8}
+                  style={({ pressed }) => [styles.sectionAction, pressed && styles.pressed]}>
+                  <AppText style={styles.sectionActionText}>SEE ALL</AppText>
+                  <Ionicons name="arrow-forward" size={12} color={colors.textSecondary} />
+                </Pressable>
+              </View>
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
+                decelerationRate="fast"
+                snapToInterval={railWidth + posters.railGap}
                 contentContainerStyle={styles.rail}>
-                {recentlyViewed.map((business) => (
-                  <PopularCard
+                {moreNearby.map(({ business }) => (
+                  <PosterCard
                     key={business.id}
                     business={business}
-                    width={206}
-                    height={264}
-                    compact
+                    width={railWidth}
+                    height={railHeight}
+                    size="rail"
                   />
                 ))}
               </ScrollView>
             </View>
           ) : null}
 
-          <View style={styles.section}>
-            <SectionHeader
-              compact
-              title="Upcoming events"
-              actionLabel="See all"
-              onAction={() => router.push('/search?category=concerts')}
-            />
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.rail}>
-              {EVENTS.map((event) => (
-                <EventCard key={event.id} event={event} width={258} />
-              ))}
-            </ScrollView>
-          </View>
+          {recentlyViewed.length > 0 ? (
+            <View style={styles.section}>
+              <View style={styles.sectionHeader}>
+                <View>
+                  <AppText style={styles.sectionEyebrow}>Pick up where you left off</AppText>
+                  <AppText style={styles.sectionTitle}>Recently explored</AppText>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => router.push('/me/saved')}
+                  hitSlop={8}
+                  style={({ pressed }) => [styles.sectionAction, pressed && styles.pressed]}>
+                  <AppText style={styles.sectionActionText}>SEE ALL</AppText>
+                  <Ionicons name="arrow-forward" size={12} color={colors.textSecondary} />
+                </Pressable>
+              </View>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                decelerationRate="fast"
+                snapToInterval={railWidth + posters.railGap}
+                contentContainerStyle={styles.rail}>
+                {recentlyViewed.map((business) => (
+                  <PosterCard
+                    key={business.id}
+                    business={business}
+                    width={railWidth}
+                    height={railHeight}
+                    size="rail"
+                  />
+                ))}
+              </ScrollView>
+            </View>
+          ) : null}
 
           <View style={styles.demoNote}>
-            <Ionicons name="sparkles-outline" size={14} color={colors.textMuted} />
+            <Ionicons name="sparkles-outline" size={13} color={colors.textMuted} />
             <AppText style={styles.demoText}>
-              A demonstration experience. Places, reviews, offers and availability are sample data — no
-              live bookings or payments.
+              Venues publish their own places and menus. Availability, offers and event listings
+              shown here are still sample data.
             </AppText>
           </View>
         </Animated.View>
@@ -317,27 +338,32 @@ export default function ExploreScreen() {
   );
 }
 
-function ExploreSkeleton() {
-  const insets = useSafeAreaInsets();
+function ExploreSkeleton({
+  heroWidth,
+  heroHeight,
+  topInset,
+}: {
+  heroWidth: number;
+  heroHeight: number;
+  topInset: number;
+}) {
   return (
-    <View style={[styles.root, { paddingTop: Math.max(insets.top, 14) + 2 }]}>
+    <View style={[styles.root, { paddingTop: Math.max(topInset, 14) + 4 }]}>
       <View style={styles.topBar}>
         <Wordmark size="sm" />
-        <Skeleton width={38} height={38} borderRadius={19} />
+        <Skeleton width={92} height={34} borderRadius={17} />
       </View>
-      <View style={styles.skeletonBody}>
-        <Skeleton height={54} borderRadius={27} />
-        <View style={styles.skeletonChips}>
-          {[86, 96, 78, 88].map((width, index) => (
-            <Skeleton key={index} width={width} height={32} borderRadius={16} />
-          ))}
-        </View>
-        <Skeleton width={140} height={16} borderRadius={6} style={{ marginTop: 26 }} />
-        <View style={styles.skeletonRow}>
-          {[236, 236, 236].map((width, index) => (
-            <Skeleton key={index} width={width} height={310} borderRadius={28} />
-          ))}
-        </View>
+      <View style={styles.skeletonPills}>
+        {[74, 92, 64, 78, 66].map((width, index) => (
+          <Skeleton key={index} width={width} height={31} borderRadius={16} />
+        ))}
+      </View>
+      <View style={styles.skeletonDate}>
+        <Skeleton width={220} height={64} borderRadius={10} />
+        <Skeleton width={90} height={14} borderRadius={5} />
+      </View>
+      <View style={{ paddingHorizontal: spacing.lg, marginTop: 18 }}>
+        <Skeleton width={heroWidth} height={heroHeight} borderRadius={radii.poster} />
       </View>
     </View>
   );
@@ -353,62 +379,207 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: spacing.lg,
-    paddingBottom: 14,
+    paddingBottom: 12,
+    gap: 10,
   },
   topActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
   },
-  notificationWrap: {
-    position: 'relative',
+  searchPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: 'rgba(16, 16, 16, 0.72)',
+  },
+  searchPillLabel: {
+    fontFamily: fonts.semibold,
+    fontSize: 11,
+    color: colors.text,
+  },
+  iconPill: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: 'rgba(16, 16, 16, 0.72)',
   },
   notificationDot: {
     position: 'absolute',
-    top: 3,
-    right: 3,
-    width: 7,
-    height: 7,
-    borderRadius: 4,
+    top: 8,
+    right: 8,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
     backgroundColor: colors.accentHot,
-    borderWidth: 1.5,
-    borderColor: colors.background,
   },
   avatarWrap: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: colors.borderStrong,
   },
-  searchWrap: {
-    paddingBottom: 4,
+  pressed: {
+    opacity: 0.82,
   },
-  pillsRow: {
-    gap: 7,
-    paddingHorizontal: spacing.lg,
-    paddingTop: 12,
-    paddingBottom: 4,
+  pillNav: {
+    paddingTop: 2,
   },
-  section: {
-    marginTop: 26,
+  dateBlock: {
+    paddingTop: 24,
+    paddingBottom: 16,
+  },
+  dateRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
     gap: 12,
   },
-  rail: {
-    gap: 11,
+  dateText: {
+    fontFamily: fonts.displayBold,
+    fontSize: 72,
+    lineHeight: 76,
+    letterSpacing: -1.4,
+    color: colors.text,
+    textTransform: 'uppercase',
+  },
+  dateWeekday: {
+    fontFamily: fonts.semibold,
+    fontSize: 9.5,
+    letterSpacing: 1.5,
+    color: colors.textSecondary,
+    marginBottom: 6,
+  },
+  countPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginBottom: 12,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.accentBorderSoft,
+    backgroundColor: colors.accentFaint,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  countDot: {
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.accentHot,
+  },
+  countText: {
+    fontFamily: fonts.bold,
+    fontSize: 8,
+    letterSpacing: 0.7,
+    color: colors.textSecondary,
+  },
+  heroRail: {
+    gap: posters.railGap,
     paddingHorizontal: spacing.lg,
     paddingVertical: 2,
   },
-  emptyRail: {
+  section: {
+    marginTop: 34,
+    gap: 14,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.lg,
+    gap: 12,
+  },
+  sectionEyebrow: {
+    fontFamily: fonts.medium,
+    fontSize: 9.5,
+    letterSpacing: 1.2,
+    textTransform: 'uppercase',
+    color: colors.textMuted,
+    marginBottom: 3,
+  },
+  sectionTitle: {
+    fontFamily: fonts.display,
+    fontSize: 27,
+    lineHeight: 29,
+    letterSpacing: -0.3,
+    color: colors.text,
+    textTransform: 'uppercase',
+  },
+  sectionAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingBottom: 4,
+  },
+  sectionActionText: {
+    fontFamily: fonts.bold,
+    fontSize: 9,
+    letterSpacing: 1,
+    color: colors.textSecondary,
+  },
+  rail: {
+    gap: posters.railGap,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: 2,
+  },
+  errorCard: {
     marginHorizontal: spacing.lg,
-    padding: 18,
+    marginBottom: 12,
+    padding: 16,
     borderRadius: radii.lg,
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceSoft,
+    borderColor: colors.accentBorderSoft,
+    backgroundColor: colors.surface,
+    gap: 10,
   },
-  emptyRailText: {
+  errorText: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 18,
+    color: colors.textSecondary,
+  },
+  retry: {
+    alignSelf: 'flex-start',
+    borderRadius: radii.pill,
+    backgroundColor: colors.white,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+  },
+  retryText: {
+    fontFamily: fonts.bold,
+    fontSize: 9,
+    letterSpacing: 0.9,
+    color: colors.ink,
+  },
+  emptyCard: {
+    borderRadius: radii.poster,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    padding: 22,
+    alignItems: 'flex-start',
+    gap: 6,
+  },
+  emptyTitle: {
+    fontFamily: fonts.display,
+    fontSize: 22,
+    color: colors.text,
+    textTransform: 'uppercase',
+    marginTop: 4,
+  },
+  emptyText: {
     fontFamily: fonts.regular,
     fontSize: 12,
     lineHeight: 18,
@@ -419,12 +590,10 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: 8,
     marginHorizontal: spacing.lg,
-    marginTop: 30,
-    padding: 14,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceSoft,
+    marginTop: 32,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
   },
   demoText: {
     flex: 1,
@@ -433,20 +602,15 @@ const styles = StyleSheet.create({
     lineHeight: 15,
     color: colors.textMuted,
   },
-  skeletonBody: {
-    paddingHorizontal: spacing.lg,
-    paddingTop: 14,
-  },
-  skeletonChips: {
+  skeletonPills: {
     flexDirection: 'row',
     gap: 8,
-    marginTop: 14,
+    paddingHorizontal: spacing.lg,
     overflow: 'hidden',
   },
-  skeletonRow: {
-    flexDirection: 'row',
-    gap: 11,
-    marginTop: 14,
-    overflow: 'hidden',
+  skeletonDate: {
+    paddingHorizontal: spacing.lg,
+    marginTop: 28,
+    gap: 12,
   },
 });

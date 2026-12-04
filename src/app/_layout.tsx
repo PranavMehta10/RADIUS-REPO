@@ -1,21 +1,23 @@
 import { Ionicons } from '@expo/vector-icons';
 import {
-  InstrumentSerif_400Regular,
-  InstrumentSerif_400Regular_Italic,
-} from '@expo-google-fonts/instrument-serif';
-import {
   Manrope_400Regular,
   Manrope_500Medium,
   Manrope_600SemiBold,
   Manrope_700Bold,
   Manrope_800ExtraBold,
 } from '@expo-google-fonts/manrope';
+import {
+  Oswald_500Medium,
+  Oswald_600SemiBold,
+  Oswald_700Bold,
+} from '@expo-google-fonts/oswald';
 import { useFonts } from 'expo-font';
 import { Stack, type ErrorBoundaryProps } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppProvider } from '@/lib/AppContext';
@@ -32,8 +34,9 @@ export default function RootLayout() {
     Manrope_600SemiBold,
     Manrope_700Bold,
     Manrope_800ExtraBold,
-    InstrumentSerif_400Regular,
-    InstrumentSerif_400Regular_Italic,
+    Oswald_500Medium,
+    Oswald_600SemiBold,
+    Oswald_700Bold,
   });
 
   useEffect(() => {
@@ -45,9 +48,10 @@ export default function RootLayout() {
   if (!loaded && !error) return null;
 
   return (
-    <SafeAreaProvider>
-      <View style={styles.desktopBackdrop}>
-        <View style={styles.appFrame}>
+    <GestureHandlerRootView style={styles.gestureRoot}>
+      <SafeAreaProvider>
+        <View style={styles.desktopBackdrop}>
+          <View style={styles.appFrame}>
           <AppProvider>
             <ToastProvider>
               <StatusBar style="light" />
@@ -110,9 +114,10 @@ export default function RootLayout() {
               </Stack>
             </ToastProvider>
           </AppProvider>
+          </View>
         </View>
-      </View>
-    </SafeAreaProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }
 
@@ -134,6 +139,9 @@ function ErrorFallback({ error, retry }: ErrorBoundaryProps) {
 RootLayout.ErrorBoundary = ErrorFallback;
 
 const styles = StyleSheet.create({
+  gestureRoot: {
+    flex: 1,
+  },
   desktopBackdrop: {
     flex: 1,
     backgroundColor: colors.backgroundDeep,

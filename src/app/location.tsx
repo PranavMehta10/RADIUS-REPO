@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
+import { router } from 'expo-router';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -11,8 +11,8 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { ScalePressable } from '@/components/ui/ScalePressable';
 import { SearchBar } from '@/components/ui/SearchBar';
 import { useToast } from '@/components/ui/Toast';
-import { CURRENT_LOCATION, PLACES, POPULAR_PLACES } from '@/data/places';
 import { useApp } from '@/lib/AppContext';
+import { CURRENT_LOCATION, PLACES, POPULAR_PLACES } from '@/data/places';
 import { colors, fonts, radii, spacing } from '@/theme';
 import type { Place } from '@/types';
 
@@ -27,11 +27,12 @@ export default function LocationScreen() {
   const insets = useSafeAreaInsets();
   const { location, setLocation, haptic } = useApp();
   const { showToast } = useToast();
+
   const [query, setQuery] = useState('');
 
   const results = useMemo(() => {
     const term = query.trim().toLowerCase();
-    if (!term) return null;
+    if (!term) return [];
     return PLACES.filter((place) =>
       `${place.label} ${place.area} ${place.city} ${place.subtitle ?? ''}`.toLowerCase().includes(term),
     );
@@ -53,8 +54,6 @@ export default function LocationScreen() {
     router.back();
   };
 
-  const suggestions = query.trim() ? results ?? [] : POPULAR_PLACES;
-
   return (
     <View style={[styles.root, { paddingTop: insets.top + 4 }]}>
       <View style={styles.header}>
@@ -72,7 +71,8 @@ export default function LocationScreen() {
       <ScrollView
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 30 }]}>
+        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 30 }]}
+      >
         <View style={styles.copy}>
           <AppText style={styles.eyebrow}>DRIVE THE DISCOVERY</AppText>
           <SerifText size={36} lineHeight={39}>
@@ -100,7 +100,8 @@ export default function LocationScreen() {
             <ScalePressable
               onPress={() => choose(CURRENT_LOCATION)}
               style={styles.currentCard}
-              scaleTo={0.985}>
+              scaleTo={0.985}
+            >
               <View style={styles.currentIcon}>
                 <Ionicons name="navigate" size={20} color={colors.white} />
               </View>
@@ -135,7 +136,12 @@ export default function LocationScreen() {
               </View>
             </View>
 
-            <PlaceGroup title="Cities" places={groups.cities} activeId={location.id} onChoose={choose} />
+            <PlaceGroup
+              title="Cities"
+              places={groups.cities}
+              activeId={location.id}
+              onChoose={choose}
+            />
             <PlaceGroup
               title="Sectors & localities"
               places={groups.localities}
@@ -149,13 +155,18 @@ export default function LocationScreen() {
               onChoose={choose}
             />
           </>
-        ) : suggestions.length > 0 ? (
+        ) : results.length > 0 ? (
           <View style={styles.results}>
             <AppText variant="label" style={styles.sectionLabel}>
-              {suggestions.length} place{suggestions.length === 1 ? '' : 's'}
+              {results.length} place{results.length === 1 ? '' : 's'}
             </AppText>
-            {suggestions.map((place) => (
-              <PlaceRow key={place.id} place={place} active={place.id === location.id} onPress={() => choose(place)} />
+            {results.map((place) => (
+              <PlaceRow
+                key={place.id}
+                place={place}
+                active={place.id === location.id}
+                onChoose={choose}
+              />
             ))}
           </View>
         ) : (
@@ -172,8 +183,8 @@ export default function LocationScreen() {
         <View style={styles.footnote}>
           <Ionicons name="information-circle-outline" size={14} color={colors.textMuted} />
           <AppText style={styles.footnoteText}>
-            Destinations are sample locations around Panchkula, Chandigarh and Mohali. Distance and
-            availability are simulated for this demo.
+            Destinations are sample locations around Panchkula, Chandigarh and Mohali.
+            Changing one updates the distances and recommendations across the app.
           </AppText>
         </View>
       </ScrollView>
@@ -199,17 +210,17 @@ function PlaceGroup({
       </AppText>
       <View style={styles.rows}>
         {places.map((place) => (
-          <PlaceRow key={place.id} place={place} active={place.id === activeId} onPress={() => onChoose(place)} />
+          <PlaceRow key={place.id} place={place} active={place.id === activeId} onChoose={onChoose} />
         ))}
       </View>
     </View>
   );
 }
 
-function PlaceRow({ place, active, onPress }: { place: Place; active: boolean; onPress: () => void }) {
+function PlaceRow({ place, active, onChoose }: { place: Place; active: boolean; onChoose: (place: Place) => void }) {
   return (
     <ScalePressable
-      onPress={onPress}
+      onPress={() => onChoose(place)}
       scaleTo={0.987}
       style={[styles.row, active && styles.rowActive]}>
       <View style={[styles.rowIcon, active && styles.rowIconActive]}>
@@ -254,9 +265,6 @@ const styles = StyleSheet.create({
   content: {
     paddingTop: 18,
   },
-  copy: {
-    paddingHorizontal: spacing.lg,
-  },
   eyebrow: {
     fontFamily: fonts.bold,
     fontSize: 9,
@@ -299,6 +307,10 @@ const styles = StyleSheet.create({
   currentCopy: {
     flex: 1,
     gap: 3,
+  },
+  copy: {
+    paddingHorizontal: spacing.lg,
+    marginTop: 22,
   },
   currentEyebrow: {
     fontFamily: fonts.bold,

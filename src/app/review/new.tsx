@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -22,10 +22,12 @@ import { Stars } from '@/components/ui/Stars';
 import { useToast } from '@/components/ui/Toast';
 import { getBusiness } from '@/data/businesses';
 import { images } from '@/data/images';
+import { isBusinessId } from '@/lib/businessModel';
+import { fetchPublicBusiness } from '@/lib/businessApi';
 import { useApp } from '@/lib/AppContext';
 import { useRequireAuth } from '@/lib/useRequireAuth';
 import { colors, fonts, radii, spacing } from '@/theme';
-import type { ImageRef, Review } from '@/types';
+import type { Business, ImageRef, Review } from '@/types';
 
 const RATING_LABELS: Record<number, string> = {
   0: 'Tap to rate your visit',
@@ -38,7 +40,18 @@ const RATING_LABELS: Record<number, string> = {
 
 export default function NewReviewScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const business = getBusiness(id);
+  // Demo listings still live in the bundled catalogue; live ids come from Supabase.
+  const liveBusinessId = id && isBusinessId(id) ? id : null;
+  const [business, setBusiness] = useState<Business | null>(() =>
+    id && !liveBusinessId ? (getBusiness(id) ?? null) : null,
+  );
+
+  useEffect(() => {
+    if (!liveBusinessId) return;
+    fetchPublicBusiness(liveBusinessId)
+      .then((result) => setBusiness(result.business))
+      .catch(() => setBusiness(null));
+  }, [liveBusinessId]);
   const insets = useSafeAreaInsets();
   // The business id lives in the query string, so preserve it in the redirect.
   const { ready } = useRequireAuth(id ? `/review/new?id=${encodeURIComponent(id)}` : undefined);

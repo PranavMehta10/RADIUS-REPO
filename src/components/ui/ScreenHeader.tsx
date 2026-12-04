@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { ComponentProps, PropsWithChildren } from 'react';
 import { StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
 
-import { colors, spacing } from '@/theme';
+import { colors, fonts, spacing } from '@/theme';
 import { IconButton } from './Button';
 import { AppText } from './AppText';
 
@@ -44,7 +44,7 @@ export function ScreenHeader({
       </View>
       <View style={styles.center}>
         {title ? (
-          <AppText variant="title" align="center">
+          <AppText align="center" style={styles.title}>
             {title}
           </AppText>
         ) : null}
@@ -73,7 +73,9 @@ export function Section({
   return (
     <View style={styles.section}>
       <View style={styles.sectionTitleRow}>
-        <AppText variant="label">{title}</AppText>
+        <AppText variant="label" style={styles.sectionLabel}>
+          {title}
+        </AppText>
         {action}
       </View>
       {children}
@@ -103,6 +105,14 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
   },
+  title: {
+    fontFamily: fonts.display,
+    fontSize: 17,
+    lineHeight: 21,
+    letterSpacing: 0.5,
+    textTransform: 'uppercase',
+    color: colors.text,
+  },
   section: {
     paddingHorizontal: spacing.lg,
     gap: 12,
@@ -111,5 +121,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+  },
+  sectionLabel: {
+    fontFamily: fonts.semibold,
+    fontSize: 10,
+    letterSpacing: 1.4,
+    color: colors.textSecondary,
   },
 });

@@ -1,8 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -10,9 +10,23 @@ import { AppText, SerifText } from '@/components/ui/AppText';
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { Button, IconButton } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
 import { getBusiness } from '@/data/businesses';
 import { useApp } from '@/lib/AppContext';
+import {
+  cancelReservation,
+  fetchMyReservations,
+  fetchReservationSettings,
+} from '@/lib/reservationApi';
+import {
+  canCustomerCancel,
+  formatReservationDate,
+  formatSlotLabel,
+  isUpcomingReservation,
+  statusLabel,
+  type Reservation,
+} from '@/lib/reservationModel';
 import { useRequireAuth } from '@/lib/useRequireAuth';
 import { formatCost, formatLongDate, pluralize } from '@/lib/utils';
 import { colors, fonts, radii, spacing } from '@/theme';
@@ -35,6 +49,46 @@ export default function BookingsScreen() {
   const { showToast } = useToast();
   const [tab, setTab] = useState<Tab>('upcoming');
   const [cancelTarget, setCancelTarget] = useState<Booking | null>(null);
+  const [live, setLive] = useState<Reservation[]>([]);
+  const [liveLoading, setLiveLoading] = useState(true);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveCancelTarget, setLiveCancelTarget] = useState<Reservation | null>(null);
+  const [liveCancelAllowed, setLiveCancelAllowed] = useState(true);
+  const [liveCancelling, setLiveCancelling] = useState(false);
+
+  // Reservations live in Supabase; refetch on focus so owner decisions show up here.
+  useFocusEffect(
+    useCallback(() => {
+      let alive = true;
+      setLiveError(null);
+      fetchMyReservations()
+        .then((rows) => {
+          if (alive) setLive(rows);
+        })
+        .catch((error: unknown) => {
+          if (alive) setLiveError(error instanceof Error ? error.message : 'Could not load bookings');
+        })
+        .finally(() => {
+          if (alive) setLiveLoading(false);
+        });
+      return () => {
+        alive = false;
+      };
+    }, []),
+  );
+
+  const liveUpcoming = useMemo(
+    () => live.filter((reservation) => isUpcomingReservation(reservation)),
+    [live],
+  );
+
+  const liveHistory = useMemo(
+    () =>
+      live
+        .filter((reservation) => !isUpcomingReservation(reservation))
+        .sort((a, b) => `${b.date}${b.time}`.localeCompare(`${a.date}${a.time}`)),
+    [live],
+  );
 
   const upcoming = useMemo(
     () =>
@@ -52,7 +106,9 @@ export default function BookingsScreen() {
     [bookings],
   );
 
-  const visible = tab === 'upcoming' ? upcoming : past;
+  const liveVisible = tab === 'upcoming' ? liveUpcoming : liveHistory;
+  const demoVisible = tab === 'upcoming' ? upcoming : past;
+  const visibleCount = liveVisible.length + demoVisible.length;
 
   if (!ready) return null;
 
@@ -62,6 +118,39 @@ export default function BookingsScreen() {
     haptic('medium');
     showToast('Demo reservation cancelled');
     setCancelTarget(null);
+  };
+
+  const openLiveCancel = (reservation: Reservation) => {
+    setLiveCancelTarget(reservation);
+    setLiveCancelAllowed(true);
+    fetchReservationSettings(reservation.businessId)
+      .then((settings) =>
+        setLiveCancelAllowed(
+          canCustomerCancel(reservation, settings?.cancellationCutoffMinutes ?? 120),
+        ),
+      )
+      .catch(() => setLiveCancelAllowed(true));
+  };
+
+  const confirmLiveCancel = () => {
+    if (!liveCancelTarget) return;
+    const target = liveCancelTarget;
+    setLiveCancelling(true);
+    cancelReservation(target.id)
+      .then(() => {
+        haptic('medium');
+        showToast('Reservation cancelled');
+        setLive((current) =>
+          current.map((reservation) =>
+            reservation.id === target.id ? { ...reservation, status: 'cancelled' } : reservation,
+          ),
+        );
+        setLiveCancelTarget(null);
+      })
+      .catch((error: unknown) =>
+        showToast(error instanceof Error ? error.message : 'Could not cancel this reservation'),
+      )
+      .finally(() => setLiveCancelling(false));
   };
 
   return (
@@ -77,7 +166,8 @@ export default function BookingsScreen() {
         <View style={styles.headerCopy}>
           <AppText variant="title">Bookings</AppText>
           <AppText style={styles.headerHint}>
-            {upcoming.length} upcoming · {past.length} in history
+            {liveUpcoming.length + upcoming.length} upcoming · {liveHistory.length + past.length} in
+            history
           </AppText>
         </View>
         <IconButton
@@ -104,29 +194,50 @@ export default function BookingsScreen() {
             </SerifText>
           </SerifText>
           <AppText style={styles.lede}>
-            Every reservation made through this demo, in one place. Status and cancellation are
-            simulated on this device.
+            Your live RADIUS reservations, with the restaurant’s own confirmations, alongside any
+            sample bookings saved on this device.
           </AppText>
         </View>
 
         <View style={styles.tabRow}>
           <TabButton
             label="Upcoming"
-            count={upcoming.length}
+            count={liveUpcoming.length + upcoming.length}
             active={tab === 'upcoming'}
             onPress={() => setTab('upcoming')}
           />
           <TabButton
             label="History"
-            count={past.length}
+            count={liveHistory.length + past.length}
             active={tab === 'past'}
             onPress={() => setTab('past')}
           />
         </View>
 
-        {visible.length > 0 ? (
+        {liveLoading && liveVisible.length === 0 && demoVisible.length === 0 ? (
           <View style={styles.list}>
-            {visible.map((booking) => (
+            <Skeleton height={168} borderRadius={radii.lg} />
+            <Skeleton height={168} borderRadius={radii.lg} />
+          </View>
+        ) : liveError ? (
+          <View style={styles.liveError}>
+            <Ionicons name="cloud-offline-outline" size={15} color={colors.textMuted} />
+            <AppText style={styles.liveErrorText}>
+              Live reservations could not load. {liveError}
+            </AppText>
+          </View>
+        ) : null}
+
+        {visibleCount > 0 ? (
+          <View style={styles.list}>
+            {liveVisible.map((reservation) => (
+              <LiveReservationCard
+                key={reservation.id}
+                reservation={reservation}
+                onCancel={() => openLiveCancel(reservation)}
+              />
+            ))}
+            {demoVisible.map((booking) => (
               <BookingCard
                 key={booking.id}
                 booking={booking}
@@ -136,20 +247,21 @@ export default function BookingsScreen() {
             ))}
           </View>
         ) : (
+
           <EmptyState
             icon={tab === 'upcoming' ? 'calendar-outline' : 'time-outline'}
             title={tab === 'upcoming' ? 'No plans on the calendar' : 'No history yet'}
             message={
               tab === 'upcoming'
-                ? 'Find a room worth planning around and reserve a sample table in a few taps.'
-                : 'Completed and cancelled demo reservations will appear here.'
+                ? 'Find a restaurant worth planning around and request a table in a few taps.'
+                : 'Completed, cancelled and declined reservations will appear here.'
             }
             actionLabel={tab === 'upcoming' ? 'Find a table' : undefined}
             onAction={tab === 'upcoming' ? () => router.push('/search') : undefined}
           />
         )}
 
-        {tab === 'upcoming' && visible.length > 0 ? (
+        {tab === 'upcoming' && visibleCount > 0 ? (
           <View style={styles.tip}>
             <View style={styles.tipIcon}>
               <Ionicons name="notifications-outline" size={16} color={colors.accent} />
@@ -175,11 +287,61 @@ export default function BookingsScreen() {
         <View style={styles.demoNote}>
           <Ionicons name="flask-outline" size={14} color={colors.textMuted} />
           <AppText style={styles.demoText}>
-            Bookings are stored in AsyncStorage and clearly marked as demonstration. No venue has
-            been contacted, no table is actually held, and no payment was taken.
+            Live reservations are held by the restaurant — no deposit is taken by RADIUS, and you
+            order and pay at the table. Sample bookings are stored only on this device.
           </AppText>
         </View>
       </ScrollView>
+
+      <BottomSheet
+        visible={Boolean(liveCancelTarget)}
+        onClose={() => setLiveCancelTarget(null)}
+        title="Cancel this reservation?"
+        subtitle="The restaurant is notified and the table is released straight away.">
+        {liveCancelTarget ? (
+          <View style={styles.cancelSheet}>
+            <View style={styles.cancelSummary}>
+              <View style={styles.cancelRow}>
+                <AppText style={styles.cancelLabel}>PLACE</AppText>
+                <AppText style={styles.cancelValue}>{liveCancelTarget.businessName}</AppText>
+              </View>
+              <View style={styles.cancelRow}>
+                <AppText style={styles.cancelLabel}>WHEN</AppText>
+                <AppText style={styles.cancelValue}>
+                  {formatReservationDate(liveCancelTarget.date)} ·{' '}
+                  {formatSlotLabel(liveCancelTarget.time)}
+                </AppText>
+              </View>
+              <View style={styles.cancelRow}>
+                <AppText style={styles.cancelLabel}>GUESTS</AppText>
+                <AppText style={styles.cancelValue}>
+                  {pluralize(liveCancelTarget.partySize, 'guest')} · {liveCancelTarget.reference}
+                </AppText>
+              </View>
+            </View>
+            <Button
+              label="Keep my table"
+              variant="secondary"
+              fullWidth
+              onPress={() => setLiveCancelTarget(null)}
+            />
+            <Button
+              label="Cancel reservation"
+              variant="danger"
+              icon="close-circle-outline"
+              fullWidth
+              loading={liveCancelling}
+              disabled={!liveCancelAllowed}
+              onPress={confirmLiveCancel}
+            />
+            <AppText style={styles.cancelNote}>
+              {liveCancelAllowed
+                ? 'No deposit is held, so there is nothing to refund. You can book again from the restaurant page.'
+                : 'This restaurant asks for cancellations earlier than this. Call them directly to release the table.'}
+            </AppText>
+          </View>
+        ) : null}
+      </BottomSheet>
 
       <BottomSheet
         visible={Boolean(cancelTarget)}
@@ -230,6 +392,83 @@ export default function BookingsScreen() {
   );
 }
 
+function LiveReservationCard({
+  reservation,
+  onCancel,
+}: {
+  reservation: Reservation;
+  onCancel: () => void;
+}) {
+  const upcoming = isUpcomingReservation(reservation);
+  const closed =
+    reservation.status === 'cancelled' ||
+    reservation.status === 'declined' ||
+    reservation.status === 'no_show';
+
+  return (
+    <View style={[styles.card, !upcoming && styles.cardPast]}>
+      <View style={styles.cardBody}>
+        <View style={styles.liveTop}>
+          <View style={[styles.statusPill, closed && styles.statusCancelled]}>
+            <View style={[styles.statusDot, closed && { backgroundColor: colors.textMuted }]} />
+            <AppText style={[styles.statusText, closed && { color: colors.textSecondary }]}>
+              {statusLabel(reservation.status)}
+            </AppText>
+          </View>
+          <View style={styles.codePill}>
+            <AppText style={styles.codeText}>{reservation.reference}</AppText>
+          </View>
+        </View>
+        <AppText style={styles.cardDate}>{formatReservationDate(reservation.date).toUpperCase()}</AppText>
+        <SerifText size={26} style={styles.cardName}>
+          {reservation.businessName}
+        </SerifText>
+        <View style={styles.cardStats}>
+          <CardStat icon="time-outline" label={formatSlotLabel(reservation.time)} />
+          <View style={styles.cardDivider} />
+          <CardStat icon="people-outline" label={pluralize(reservation.partySize, 'guest')} />
+          {reservation.occasion ? (
+            <>
+              <View style={styles.cardDivider} />
+              <CardStat icon="sparkles-outline" label={reservation.occasion} />
+            </>
+          ) : null}
+        </View>
+
+        {reservation.reviewNote ? (
+          <View style={styles.noteRow}>
+            <Ionicons name="chatbox-ellipses-outline" size={12} color={colors.textMuted} />
+            <AppText style={styles.noteText} numberOfLines={2}>
+              {reservation.reviewNote}
+            </AppText>
+          </View>
+        ) : null}
+
+        <View style={styles.cardActions}>
+          <Button
+            label="View place"
+            variant="secondary"
+            size="sm"
+            onPress={() =>
+              router.push({ pathname: '/business/[id]', params: { id: reservation.businessId } })
+            }
+            style={styles.cardAction}
+          />
+          {upcoming ? (
+            <Button
+              label="Cancel"
+              variant="danger"
+              size="sm"
+              onPress={onCancel}
+              style={styles.cardAction}
+            />
+          ) : null}
+        </View>
+      </View>
+    </View>
+  );
+}
+
 function TabButton({
   label,
   count,
@@ -247,9 +486,9 @@ function TabButton({
       accessibilityRole="tab"
       accessibilityState={{ selected: active }}
       style={[styles.tab, active && styles.tabActive]}>
-      <AppText style={[styles.tabText, active && { color: colors.white }]}>{label}</AppText>
+      <AppText style={[styles.tabText, active && { color: colors.ink }]}>{label}</AppText>
       <View style={[styles.tabBadge, active && styles.tabBadgeActive]}>
-        <AppText style={[styles.tabBadgeText, active && { color: colors.white }]}>{count}</AppText>
+        <AppText style={[styles.tabBadgeText, active && { color: colors.ink }]}>{count}</AppText>
       </View>
     </Pressable>
   );
@@ -470,8 +709,8 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   tabActive: {
-    backgroundColor: colors.accent,
-    borderColor: colors.accent,
+    backgroundColor: colors.white,
+    borderColor: colors.white,
   },
   tabText: {
     fontFamily: fonts.bold,
@@ -737,5 +976,28 @@ const styles = StyleSheet.create({
     lineHeight: 14,
     color: colors.textMuted,
     textAlign: 'center',
+  },
+  liveTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  liveError: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    padding: 12,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceSoft,
+  },
+  liveErrorText: {
+    flex: 1,
+    fontFamily: fonts.regular,
+    fontSize: 10,
+    lineHeight: 15,
+    color: colors.textSecondary,
   },
 });

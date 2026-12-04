@@ -275,7 +275,11 @@ export default function MapScreen() {
                   <View style={styles.previewStatus}>
                     <View style={[styles.statusDot, !selected.openNow && styles.statusDotClosed]} />
                     <AppText style={styles.previewStatusText}>
-                      {selected.openNow ? `Open until ${selected.hours.close}` : 'Opens later'}
+                      {selected.hours.close && selected.hours.close !== '—'
+                        ? selected.openNow
+                          ? `Open until ${selected.hours.close}`
+                          : 'Opens later'
+                        : 'Hours not listed'}
                     </AppText>
                   </View>
                 </View>
@@ -605,8 +609,11 @@ const styles = StyleSheet.create({
     color: colors.accent,
   },
   previewTitle: {
-    fontFamily: fonts.bold,
-    fontSize: 15,
+    fontFamily: fonts.display,
+    fontSize: 18,
+    lineHeight: 21,
+    letterSpacing: 0.3,
+    textTransform: 'uppercase',
     color: colors.text,
   },
   previewMeta: {

@@ -19,7 +19,6 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { SearchBar } from '@/components/ui/SearchBar';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
-import { BUSINESSES } from '@/data/businesses';
 import {
   BUDGETS,
   CATEGORIES,
@@ -28,6 +27,7 @@ import {
   PLACES,
 } from '@/data/places';
 import { useApp } from '@/lib/AppContext';
+import { usePublishedBusinesses } from '@/lib/usePublicBusiness';
 import {
   activeFilterCount,
   defaultFilters,
@@ -60,6 +60,8 @@ export default function SearchScreen() {
   const params = useLocalSearchParams<{ category?: string; sort?: string; filters?: string; q?: string }>();
   const { location, setLocation, haptic } = useApp();
   const { showToast } = useToast();
+  const { businesses, loading: loadingBusinesses, error: businessError, reload } =
+    usePublishedBusinesses();
 
   const categoryParam = CATEGORIES.find((category) => category.id === params.category)?.id;
   const sortParam = SORTS.find((sort) => sort.key === params.sort)?.key;
@@ -72,15 +74,18 @@ export default function SearchScreen() {
   });
   const [draft, setDraft] = useState<SearchFilters>(filters);
   const [filterOpen, setFilterOpen] = useState(params.filters === '1');
-  const [loading, setLoading] = useState(false);
+  const [searching, setSearching] = useState(false);
   const [allCities, setAllCities] = useState(false);
 
   const filterCount = activeFilterCount(filters);
+  const loading = searching || (loadingBusinesses && businesses.length === 0);
 
+  // Filtering runs against the live published catalogue already in memory, so
+  // typing never triggers another request.
   const results = useMemo(() => {
-    const filtered = filterBusinesses(BUSINESSES, location, filters, query);
+    const filtered = filterBusinesses(businesses, location, filters, query);
     return allCities ? filtered : filtered.filter((business) => business.city === location.city);
-  }, [allCities, filters, location, query]);
+  }, [allCities, businesses, filters, location, query]);
 
   const placeMatches = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -95,10 +100,10 @@ export default function SearchScreen() {
   }, [location.id, query]);
 
   const runSearch = (nextFilters: SearchFilters = filters) => {
-    setLoading(true);
+    setSearching(true);
     setTimeout(() => {
       setFilters(nextFilters);
-      setLoading(false);
+      setSearching(false);
     }, 280);
   };
 
@@ -160,7 +165,7 @@ export default function SearchScreen() {
           accessibilityLabel="Go back"
           onPress={() => router.back()}
         />
-        <AppText variant="title">Search</AppText>
+        <AppText style={styles.headerTitle}>SEARCH</AppText>
         <IconButton
           icon="options-outline"
           size={40}
@@ -177,8 +182,9 @@ export default function SearchScreen() {
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
         <View style={styles.copy}>
           <AppText style={styles.eyebrow}>DISCOVER WITH INTENT</AppText>
-          <SerifText size={35} lineHeight={38}>
-            What are you in the <SerifText size={35} italic color={colors.accent}>mood</SerifText> for?
+          <SerifText size={46} lineHeight={47}>
+            What are you in the{' '}
+            <SerifText size={46} italic color={colors.accentHot}>mood</SerifText> for?
           </SerifText>
         </View>
 
@@ -245,7 +251,11 @@ export default function SearchScreen() {
         <View style={styles.resultHeader}>
           <View style={styles.resultCopy}>
             <AppText variant="h3" style={styles.resultTitle}>
-              {loading ? 'Searching…' : `${pluralize(results.length, 'place')} found`}
+              {businessError
+                ? 'Search unavailable'
+                : loading
+                  ? 'Searching…'
+                  : `${pluralize(results.length, 'place')} found`}
             </AppText>
             <AppText style={styles.resultHint}>
               {allCities ? 'Across Panchkula, Chandigarh & Mohali' : `Near ${location.label}`}
@@ -256,7 +266,17 @@ export default function SearchScreen() {
           ) : null}
         </View>
 
-        {loading ? (
+        {businessError ? (
+          <EmptyState
+            icon="cloud-offline-outline"
+            title="Could not load places"
+            message={`${businessError} Check your connection and try again.`}
+            actionLabel="Try again"
+            onAction={() => {
+              void reload();
+            }}
+          />
+        ) : loading ? (
           <View style={styles.skeletonList}>
             {[1, 2, 3, 4].map((item) => (
               <View key={item} style={styles.skeletonRow}>
@@ -297,8 +317,8 @@ export default function SearchScreen() {
         <View style={styles.demoNote}>
           <Ionicons name="information-circle-outline" size={14} color={colors.textMuted} />
           <AppText style={styles.demoText}>
-            Availability, ratings and distances are simulated. Filters are functional and results
-            update against the sample catalogue.
+            Results are live published venues from RADIUS. Search matches name, cuisine, category,
+            neighbourhood and city.
           </AppText>
         </View>
       </ScrollView>
@@ -445,6 +465,14 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.background,
+  },
+  headerTitle: {
+    fontFamily: fonts.display,
+    fontSize: 17,
+    lineHeight: 21,
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+    color: colors.text,
   },
   header: {
     flexDirection: 'row',

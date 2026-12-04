@@ -3,7 +3,7 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -20,6 +20,8 @@ import { Chip } from '@/components/ui/Chip';
 import { FormField } from '@/components/ui/FormField';
 import { useToast } from '@/components/ui/Toast';
 import { useApp } from '@/lib/AppContext';
+import { updateBusinessProfile, uploadBusinessMedia } from '@/lib/businessApi';
+import { useMyBusinesses } from '@/lib/useBusinesses';
 import { useRequireAuth } from '@/lib/useRequireAuth';
 import { colors, fonts, radii, spacing } from '@/theme';
 import type { Facility, ImageRef } from '@/types';
@@ -44,7 +46,9 @@ export default function BusinessEditScreen() {
   // Venue owner tools are private to the signed-in account, just like the
   // dashboard that links to them.
   const { ready } = useRequireAuth('/business/edit');
-  const { businessAccount, updateBusinessAccount, haptic } = useApp();
+  const { businessAccount, haptic } = useApp();
+  const { businesses } = useMyBusinesses();
+  const live = businesses.find((venue) => venue.status === 'published') ?? businesses[0] ?? null;
   const { showToast } = useToast();
 
   const [name, setName] = useState(businessAccount.name);
@@ -56,10 +60,31 @@ export default function BusinessEditScreen() {
   const [phone, setPhone] = useState(businessAccount.phone);
   const [costForTwo, setCostForTwo] = useState(String(businessAccount.costForTwo));
   const [instagram, setInstagram] = useState(businessAccount.instagram);
-  const [hours, setHours] = useState(businessAccount.hours ?? '');
+  const [hoursOpen, setHoursOpen] = useState(businessAccount.hours ?? '');
+  const [hoursClose, setHoursClose] = useState('');
+  const [hydrated, setHydrated] = useState(false);
   const [facilities, setFacilities] = useState<Facility[]>(businessAccount.facilities ?? []);
   const [cover, setCover] = useState<ImageRef>(businessAccount.cover);
   const [saving, setSaving] = useState(false);
+
+  // Hydration runs in a microtask so the effect body never sets state
+  // synchronously (React Compiler rule).
+  useEffect(() => {
+    if (!live || hydrated) return;
+    Promise.resolve().then(() => {
+      setName(live.name);
+      setTagline(live.tagline ?? '');
+      setDescription(live.description ?? '');
+      setCuisine(live.cuisine ?? '');
+      setAddress(live.addressLine1 ?? '');
+      setPhone(live.phone ?? '');
+      setCostForTwo(live.avgCostForTwo ? String(live.avgCostForTwo) : '');
+      setInstagram(live.instagram ?? '');
+      setHoursOpen(live.hours?.open ?? '');
+      setHoursClose(live.hours?.close ?? '');
+      setHydrated(true);
+    });
+  }, [live, hydrated]);
 
   const costValue = Number(costForTwo.replace(/[^0-9]/g, ''));
   const canSave =
@@ -103,32 +128,51 @@ export default function BusinessEditScreen() {
     );
   };
 
-  const save = () => {
+  const save = async () => {
     if (!canSave) {
       showToast('Check the required business details first');
       return;
     }
+    if (!live) {
+      showToast('No live listing is linked to this account');
+      return;
+    }
     setSaving(true);
-    setTimeout(() => {
-      updateBusinessAccount({
+    try {
+      // A newly picked photo is still a local file; publish it first.
+      let coverPath = live.coverPath;
+      const localCover =
+        typeof cover === 'string'
+          ? cover
+          : cover && typeof cover === 'object' && 'uri' in cover && typeof cover.uri === 'string'
+            ? cover.uri
+            : null;
+      if (localCover && !/^https?:/i.test(localCover)) {
+        coverPath = await uploadBusinessMedia(live.id, localCover, 'cover');
+      }
+      await updateBusinessProfile(live.id, {
         name: name.trim(),
         tagline: tagline.trim(),
         description: description.trim(),
-        category,
         cuisine: cuisine.trim(),
-        address: address.trim(),
         phone: phone.trim(),
-        costForTwo: costValue,
-        instagram: instagram.trim(),
-        hours: hours.trim(),
-        facilities,
-        cover,
+        instagram: instagram.trim() || null,
+        address_line1: address.trim() || null,
+        avg_cost_for_two: costValue,
+        hours: {
+          open: hoursOpen.trim() || undefined,
+          close: hoursClose.trim() || undefined,
+        },
+        cover_path: coverPath,
       });
       haptic('success');
-      setSaving(false);
-      showToast('Business profile updated on this device', 'success');
+      showToast('Business profile updated', 'success');
       router.back();
-    }, 700);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not save the business profile');
+    } finally {
+      setSaving(false);
+    }
   };
 
   if (!ready) return null;
@@ -147,7 +191,7 @@ export default function BusinessEditScreen() {
         />
         <View style={styles.headerCopy}>
           <AppText variant="title">Edit business</AppText>
-          <AppText style={styles.headerHint}>DEMO · STORED ON DEVICE</AppText>
+          <AppText style={styles.headerHint}>LIVE ON RADIUS</AppText>
         </View>
         <View style={styles.headerSpacer} />
       </View>
@@ -165,8 +209,7 @@ export default function BusinessEditScreen() {
             </SerifText>
           </SerifText>
           <AppText style={styles.lede}>
-            These details appear on your public RADIUS profile. Changes are saved locally for this
-            demonstration.
+            These details appear on your public RADIUS profile and are saved to your listing.
           </AppText>
         </View>
 
@@ -290,13 +333,27 @@ export default function BusinessEditScreen() {
 
         <View style={styles.section}>
           <SectionLabel index="04" title="Hours & facilities" />
-          <FormField
-            label="Opening hours"
-            value={hours}
-            onChangeText={setHours}
-            placeholder="Mon – Sun · 12:00 PM – 11:30 PM"
-            maxLength={64}
-          />
+          <View style={styles.hoursRow}>
+            <View style={styles.hoursField}>
+              <FormField
+                label="Opens"
+                value={hoursOpen}
+                onChangeText={setHoursOpen}
+                placeholder="12:00"
+                maxLength={5}
+                hint="24-hour time"
+              />
+            </View>
+            <View style={styles.hoursField}>
+              <FormField
+                label="Closes"
+                value={hoursClose}
+                onChangeText={setHoursClose}
+                placeholder="23:30"
+                maxLength={5}
+              />
+            </View>
+          </View>
           <AppText style={styles.facilityLabel}>FACILITIES</AppText>
           <View style={styles.facilityWrap}>
             {FACILITIES.map((facility) => {
@@ -331,10 +388,10 @@ export default function BusinessEditScreen() {
             <Ionicons name="eye-outline" size={17} color={colors.accent} />
           </View>
           <View style={styles.previewCopy}>
-            <AppText style={styles.previewTitle}>This is a demonstration profile</AppText>
+            <AppText style={styles.previewTitle}>Shown on your public profile</AppText>
             <AppText style={styles.previewText}>
-              Changes stay on this device. They are not published, reviewed or synced to the public
-              sample listing.
+              Name, tagline, description, cuisine, contact details, hours and cover update your live
+              RADIUS listing immediately.
             </AppText>
           </View>
         </View>
@@ -342,8 +399,8 @@ export default function BusinessEditScreen() {
         <View style={styles.demoNote}>
           <Ionicons name="flask-outline" size={14} color={colors.textMuted} />
           <AppText style={styles.demoText}>
-            Menu item editing and media publishing are planned for a later stage. This screen covers
-            the business identity, contact details, hours and facilities.
+            Menus, photos and reels are managed from their own tools in the business dashboard.
+            Category and facilities are set at registration and reviewed by RADIUS.
           </AppText>
         </View>
       </ScrollView>
@@ -511,6 +568,13 @@ const styles = StyleSheet.create({
   },
   chipRow: {
     gap: 7,
+  },
+  hoursRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  hoursField: {
+    flex: 1,
   },
   facilityLabel: {
     marginTop: 4,

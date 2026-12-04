@@ -31,7 +31,13 @@ export function Chip({
   count,
 }: ChipProps) {
   const isAccent = active || variant === 'accent';
-  const textColor = isAccent ? colors.white : colors.textSecondary;
+  // Selected filters follow the reference: a solid white capsule on black.
+  // The gradient is reserved for explicitly branded accent chips.
+  const textColor = active
+    ? colors.ink
+    : variant === 'accent'
+      ? colors.white
+      : colors.textSecondary;
 
   const content = (
     <View style={styles.content}>
@@ -48,11 +54,11 @@ export function Chip({
         {label}
       </AppText>
       {typeof count === 'number' ? (
-        <View style={[styles.count, isAccent && styles.countActive]}>
+        <View style={[styles.count, active && styles.countOnWhite, variant === 'accent' && styles.countActive]}>
           <AppText
             style={[
               styles.countText,
-              { color: isAccent ? colors.white : colors.textMuted },
+              { color: active ? colors.ink : variant === 'accent' ? colors.white : colors.textMuted },
             ]}>
             {count}
           </AppText>
@@ -62,20 +68,31 @@ export function Chip({
   );
 
   if (isAccent) {
-    const fill = (
-      <LinearGradient
-        colors={gradients.primary}
-        start={{ x: 0, y: 0.35 }}
-        end={{ x: 1, y: 0.75 }}
-        style={[
-          styles.base,
-          size === 'sm' ? styles.small : styles.medium,
-          styles.accentFill,
-          style,
-        ]}>
-        {content}
-      </LinearGradient>
-    );
+    const fill =
+      active && variant !== 'accent' ? (
+        <View
+          style={[
+            styles.base,
+            size === 'sm' ? styles.small : styles.medium,
+            styles.activeFill,
+            style,
+          ]}>
+          {content}
+        </View>
+      ) : (
+        <LinearGradient
+          colors={gradients.primary}
+          start={{ x: 0, y: 0.35 }}
+          end={{ x: 1, y: 0.75 }}
+          style={[
+            styles.base,
+            size === 'sm' ? styles.small : styles.medium,
+            styles.accentFill,
+            style,
+          ]}>
+          {content}
+        </LinearGradient>
+      );
 
     if (!onPress) {
       return fill;
@@ -163,6 +180,10 @@ const styles = StyleSheet.create({
   accentFill: {
     borderColor: 'transparent',
   },
+  activeFill: {
+    backgroundColor: colors.white,
+    borderColor: colors.white,
+  },
   content: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -179,6 +200,7 @@ const styles = StyleSheet.create({
   },
   labelActive: {
     fontFamily: fonts.bold,
+    color: colors.ink,
   },
   count: {
     minWidth: 19,
@@ -191,6 +213,9 @@ const styles = StyleSheet.create({
   },
   countActive: {
     backgroundColor: 'rgba(0, 0, 0, 0.18)',
+  },
+  countOnWhite: {
+    backgroundColor: 'rgba(0, 0, 0, 0.07)',
   },
   countText: {
     fontFamily: fonts.bold,

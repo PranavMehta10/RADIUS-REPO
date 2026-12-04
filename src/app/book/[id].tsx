@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -19,14 +19,28 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { FormField } from '@/components/ui/FormField';
 import { Rating } from '@/components/ui/Rating';
 import { ScalePressable } from '@/components/ui/ScalePressable';
+import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
 import { getBusiness } from '@/data/businesses';
 import { useApp } from '@/lib/AppContext';
+import { costForTwoLabel, isBusinessId } from '@/lib/businessModel';
+import {
+  createReservation,
+  fetchReservationAvailability,
+  type CreatedReservation,
+} from '@/lib/reservationApi';
+import {
+  availabilityMessage,
+  newClientToken,
+  nextReservationDays,
+  statusLabel,
+  type ReservationAvailability,
+} from '@/lib/reservationModel';
+import { usePublicBusiness } from '@/lib/usePublicBusiness';
 import { useRequireAuth } from '@/lib/useRequireAuth';
 import {
   bookingCode,
   formatBookingDate,
-  formatCost,
   formatLongDate,
   getNextDays,
 } from '@/lib/utils';
@@ -49,25 +63,83 @@ const OCCASIONS = ['Date night', 'Birthday', 'Anniversary', 'Friends', 'Family',
 
 export default function BookingScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const business = getBusiness(id);
+  // A Supabase id books against live availability; bundled demo ids keep the sample flow.
+  const live = isBusinessId(id);
+  const { business: liveBusiness, loading: liveLoading, error: liveError } = usePublicBusiness(id);
+  const demoBusiness = useMemo(() => (live ? undefined : getBusiness(id)), [id, live]);
+  const business = live ? liveBusiness : demoBusiness;
   const insets = useSafeAreaInsets();
   const { ready } = useRequireAuth();
   const { profile, addBooking, haptic } = useApp();
   const { showToast } = useToast();
-  const days = useMemo(() => getNextDays(14), []);
+  const days = useMemo(() => (live ? nextReservationDays(14) : getNextDays(14)), [live]);
   const [step, setStep] = useState(0);
   const [dayIndex, setDayIndex] = useState(0);
-  const [time, setTime] = useState('8:00 PM');
+  const [time, setTime] = useState(live ? '' : '8:00 PM');
   const [guests, setGuests] = useState(2);
   const [name, setName] = useState(profile.name);
   const [phone, setPhone] = useState(profile.phone);
   const [occasion, setOccasion] = useState('Date night');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [availabilityState, setAvailabilityState] = useState<{
+    key: string;
+    availability: ReservationAvailability | null;
+    error: string | null;
+  } | null>(null);
+  const [availabilityRetry, setAvailabilityRetry] = useState(0);
+  const [created, setCreated] = useState<CreatedReservation | null>(null);
+  const clientToken = useRef<string | null>(null);
 
   const selectedDay = days[dayIndex];
 
+  const requestKey = selectedDay ? `${selectedDay.iso}:${guests}` : '';
+  const settled = availabilityState?.key === requestKey;
+  const availability = settled ? availabilityState.availability : null;
+  const availabilityError = settled ? availabilityState.error : null;
+  const availabilityLoading = live && !settled;
+
+  useEffect(() => {
+    if (!live || !id || !selectedDay) return;
+    let alive = true;
+    const key = `${selectedDay.iso}:${guests}`;
+    fetchReservationAvailability(id, selectedDay.iso, guests)
+      .then((next) => {
+        if (!alive) return;
+        setAvailabilityState({ key, availability: next, error: null });
+        const usable = next.slots.filter((slot) => slot.available);
+        setTime((current) =>
+          next.slots.some((slot) => slot.time === current && slot.available)
+            ? current
+            : (usable[0]?.time ?? ''),
+        );
+      })
+      .catch((error: unknown) => {
+        if (!alive) return;
+        setAvailabilityState({
+          key,
+          availability: null,
+          error: error instanceof Error ? error.message : 'Could not load availability.',
+        });
+        setTime('');
+      });
+    return () => {
+      alive = false;
+    };
+  }, [availabilityRetry, guests, id, live, selectedDay]);
+
   if (!ready) return null;
+
+  if (live && liveLoading) {
+    return (
+      <View style={[styles.root, { paddingTop: insets.top + 80 }]}>
+        <View style={styles.loadingBlock}>
+          <Skeleton width={220} height={16} />
+          <Skeleton width={160} height={12} />
+        </View>
+      </View>
+    );
+  }
 
   if (!business) {
     return (
@@ -75,7 +147,7 @@ export default function BookingScreen() {
         <EmptyState
           icon="calendar-outline"
           title="Place not found"
-          message="This listing is no longer available."
+          message={liveError ?? 'This listing is no longer available.'}
           actionLabel="Explore"
           onAction={() => router.replace('/')}
         />
@@ -83,7 +155,24 @@ export default function BookingScreen() {
     );
   }
 
-  const canContinue = step !== 1 || (name.trim().length > 1 && phone.trim().length > 6);
+  const maxGuests = live ? Math.min(8, availability?.maxPartySize ?? 8) : 8;
+  const selectedSlot = availability?.slots.find((slot) => slot.time === time);
+  const timeLabel = live ? (selectedSlot?.label ?? '—') : time;
+  const slotOptions = live
+    ? (availability?.slots ?? []).map((slot) => ({
+        key: slot.time,
+        label: slot.label,
+        available: slot.available,
+      }))
+    : TIMES.map((label, index) => ({
+        key: label,
+        label,
+        available: (dayIndex * 3 + index) % 11 !== 0,
+      }));
+  const blockedReason = live ? availabilityMessage(availability?.reason ?? null) : null;
+  const canContinue =
+    (step !== 1 || (name.trim().length > 1 && phone.trim().length > 6)) &&
+    (step !== 0 || !live || Boolean(time));
 
   const goBack = () => {
     if (step > 0) setStep((current) => current - 1);
@@ -105,6 +194,35 @@ export default function BookingScreen() {
 
   const confirm = () => {
     if (!canContinue) return;
+    if (live) {
+      if (!id || !selectedDay || !time) return;
+      setSubmitting(true);
+      // One token per attempt so a retry after a dropped connection reuses the
+      // same idempotency key instead of creating a second reservation.
+      clientToken.current = clientToken.current ?? newClientToken();
+      createReservation({
+        businessId: id,
+        date: selectedDay.iso,
+        time,
+        partySize: guests,
+        contactName: name.trim(),
+        contactPhone: phone.trim(),
+        occasion,
+        specialRequests: notes,
+        clientToken: clientToken.current,
+      })
+        .then((reservation) => {
+          clientToken.current = null;
+          setSubmitting(false);
+          haptic('success');
+          setCreated(reservation);
+        })
+        .catch((error: unknown) => {
+          setSubmitting(false);
+          showToast(error instanceof Error ? error.message : 'Could not request this table');
+        });
+      return;
+    }
     setSubmitting(true);
     setTimeout(() => {
       const booking: Booking = {
@@ -131,7 +249,73 @@ export default function BookingScreen() {
     }, 1200);
   };
 
-  const slotDisabled = (index: number) => (dayIndex * 3 + index) % 11 === 0;
+  if (created) {
+    const confirmed = created.status === 'confirmed';
+    return (
+      <View style={styles.root}>
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[
+            styles.content,
+            { paddingTop: insets.top + 36, paddingBottom: insets.bottom + 40 },
+          ]}>
+          <View style={styles.stepHeading}>
+            <AppText style={styles.eyebrow}>{confirmed ? 'TABLE CONFIRMED' : 'REQUEST SENT'}</AppText>
+            <SerifText size={31} lineHeight={34}>
+              {confirmed ? 'Your table is held.' : 'The restaurant has your request.'}
+            </SerifText>
+          </View>
+
+          <View style={styles.summaryCard}>
+            <View style={styles.summaryTop}>
+              <View>
+                <AppText style={styles.summaryEyebrow}>YOUR TABLE AT</AppText>
+                <AppText style={styles.summaryVenue}>{business.name}</AppText>
+              </View>
+              <View style={styles.summaryBadge}>
+                <AppText style={styles.summaryBadgeText}>{statusLabel(created.status)}</AppText>
+              </View>
+            </View>
+            <View style={styles.summaryDivider} />
+            <SummaryRow icon="calendar-outline" label="Date" value={formatLongDate(selectedDay.iso)} />
+            <SummaryRow icon="time-outline" label="Time" value={timeLabel} />
+            <SummaryRow
+              icon="people-outline"
+              label="Party"
+              value={`${guests} ${guests === 1 ? 'guest' : 'guests'}`}
+            />
+            <SummaryRow icon="bookmark-outline" label="Reference" value={created.reference} />
+          </View>
+
+          <View style={styles.policyCard}>
+            <AppText style={styles.policyTitle}>What happens next</AppText>
+            <PolicyLine
+              text={
+                confirmed
+                  ? 'The restaurant takes bookings instantly. Show this reference when you arrive.'
+                  : 'The restaurant confirms or declines from its dashboard. The status updates in My bookings.'
+              }
+            />
+            <PolicyLine text="No payment or deposit is taken by RADIUS. Order and pay at the restaurant." />
+            <PolicyLine text="Changed your mind? Cancel from My bookings while it is still upcoming." />
+          </View>
+
+          <Button
+            label="View my bookings"
+            icon="calendar-outline"
+            onPress={() => router.replace('/me/bookings')}
+            style={styles.successButton}
+          />
+          <Button
+            label="Back to Explore"
+            variant="ghost"
+            onPress={() => router.replace('/')}
+            style={styles.successSecondary}
+          />
+        </ScrollView>
+      </View>
+    );
+  }
 
   return (
     <KeyboardAvoidingView
@@ -180,14 +364,18 @@ export default function BookingScreen() {
               {business.neighborhood}, {business.city}
             </AppText>
             <View style={styles.businessRating}>
-              <Rating value={business.rating} count={business.reviewCount} size={10} />
+              {business.reviewCount > 0 ? (
+                <Rating value={business.rating} count={business.reviewCount} size={10} />
+              ) : (
+                <AppText style={styles.businessNew}>NEW ON RADIUS</AppText>
+              )}
               <View style={styles.metaDot} />
-              <AppText style={styles.businessCost}>{formatCost(business.costForTwo)} for two</AppText>
+              <AppText style={styles.businessCost}>{costForTwoLabel(business)}</AppText>
             </View>
           </View>
           <View style={styles.demoPill}>
             <View style={styles.demoDot} />
-            <AppText style={styles.demoPillText}>DEMO</AppText>
+            <AppText style={styles.demoPillText}>{live ? 'LIVE' : 'DEMO'}</AppText>
           </View>
         </View>
 
@@ -235,7 +423,7 @@ export default function BookingScreen() {
             <View style={styles.block}>
               <View style={styles.blockLabelRow}>
                 <AppText style={styles.blockLabel}>Party size</AppText>
-                <AppText style={styles.blockHint}>Up to 8 guests</AppText>
+                <AppText style={styles.blockHint}>Up to {maxGuests} guests</AppText>
               </View>
               <View style={styles.partyCard}>
                 <IconButton
@@ -256,7 +444,7 @@ export default function BookingScreen() {
                   variant="accent"
                   iconSize={18}
                   accessibilityLabel="More guests"
-                  onPress={() => setGuests((current) => Math.min(8, current + 1))}
+                  onPress={() => setGuests((current) => Math.min(maxGuests, current + 1))}
                 />
               </View>
             </View>
@@ -265,44 +453,81 @@ export default function BookingScreen() {
               <View style={styles.blockLabelRow}>
                 <AppText style={styles.blockLabel}>Available times</AppText>
                 <View style={styles.demoNoteInline}>
-                  <Ionicons name="flask-outline" size={10} color={colors.accent} />
-                  <AppText style={styles.demoNoteInlineText}>SAMPLE SLOTS</AppText>
+                  <Ionicons
+                    name={live ? 'pulse-outline' : 'flask-outline'}
+                    size={10}
+                    color={colors.accent}
+                  />
+                  <AppText style={styles.demoNoteInlineText}>
+                    {live ? 'LIVE AVAILABILITY' : 'SAMPLE SLOTS'}
+                  </AppText>
                 </View>
               </View>
-              <View style={styles.timeGrid}>
-                {TIMES.map((slot, index) => {
-                  const disabled = slotDisabled(index);
-                  const active = time === slot;
-                  return (
-                    <Pressable
-                      key={slot}
-                      disabled={disabled}
-                      onPress={() => {
-                        setTime(slot);
-                        haptic();
-                      }}
-                      accessibilityRole="button"
-                      accessibilityState={{ disabled, selected: active }}
-                      style={[
-                        styles.timeSlot,
-                        active && styles.timeSlotActive,
-                        disabled && styles.timeSlotDisabled,
-                      ]}>
-                      <AppText
+              {live && availabilityLoading ? (
+                <View style={styles.timeGrid}>
+                  {[1, 2, 3, 4, 5, 6].map((item) => (
+                    <Skeleton key={item} width={104} height={46} borderRadius={12} />
+                  ))}
+                </View>
+              ) : live && availabilityError ? (
+                <EmptyState
+                  icon="cloud-offline-outline"
+                  title="Could not load times"
+                  message={availabilityError}
+                  actionLabel="Try again"
+                  onAction={() => setAvailabilityRetry((current) => current + 1)}
+                />
+              ) : blockedReason ? (
+                <View style={styles.blockedCard}>
+                  <Ionicons name="information-circle-outline" size={15} color={colors.textMuted} />
+                  <AppText style={styles.blockedText}>{blockedReason}</AppText>
+                </View>
+              ) : slotOptions.length === 0 ? (
+                <View style={styles.blockedCard}>
+                  <Ionicons name="calendar-outline" size={15} color={colors.textMuted} />
+                  <AppText style={styles.blockedText}>
+                    No tables are published for this date. Try another day or party size.
+                  </AppText>
+                </View>
+              ) : (
+                <View style={styles.timeGrid}>
+                  {slotOptions.map((slot) => {
+                    const disabled = !slot.available;
+                    const active = time === slot.key;
+                    return (
+                      <Pressable
+                        key={slot.key}
+                        disabled={disabled}
+                        onPress={() => {
+                          setTime(slot.key);
+                          haptic();
+                        }}
+                        accessibilityRole="button"
+                        accessibilityState={{ disabled, selected: active }}
                         style={[
-                          styles.timeText,
-                          active && styles.timeTextActive,
-                          disabled && styles.timeTextDisabled,
+                          styles.timeSlot,
+                          active && styles.timeSlotActive,
+                          disabled && styles.timeSlotDisabled,
                         ]}>
-                        {slot}
-                      </AppText>
-                      {disabled ? <AppText style={styles.soldOut}>FULL</AppText> : null}
-                    </Pressable>
-                  );
-                })}
-              </View>
+                        <AppText
+                          style={[
+                            styles.timeText,
+                            active && styles.timeTextActive,
+                            disabled && styles.timeTextDisabled,
+                          ]}>
+                          {slot.label}
+                        </AppText>
+                        {disabled ? <AppText style={styles.soldOut}>FULL</AppText> : null}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              )}
               <AppText style={styles.slotHint}>
-                Availability is simulated for this demonstration and is not live inventory.
+                {live
+                  ? (availability?.cancellationPolicy ??
+                    'Times come from the restaurant and refresh as tables are taken.')
+                  : 'Availability is simulated for this demonstration and is not live inventory.'}
               </AppText>
             </View>
           </>
@@ -331,7 +556,11 @@ export default function BookingScreen() {
                 onChangeText={setPhone}
                 placeholder="+91 00000 00000"
                 keyboardType="phone-pad"
-                hint="Used only for this demo reservation reminder."
+                hint={
+                  live
+                    ? 'Shared with the restaurant so they can reach you about this table.'
+                    : 'Used only for this demo reservation reminder.'
+                }
               />
             </View>
 
@@ -357,15 +586,18 @@ export default function BookingScreen() {
                 onChangeText={setNotes}
                 placeholder="Allergies, a quiet table, a birthday surprise…"
                 multiline
-                hint="Optional. Stored locally for this demo."
+                hint={
+                  live ? 'Optional. Shared with the restaurant.' : 'Optional. Stored locally for this demo.'
+                }
               />
             </View>
 
             <View style={styles.privacyNote}>
               <Ionicons name="lock-closed-outline" size={14} color={colors.textMuted} />
               <AppText style={styles.privacyText}>
-                Your reservation details stay on this device. This demonstration does not send SMS,
-                email or payment details anywhere.
+                {live
+                  ? 'Your name, phone and notes are shared with this restaurant for this booking. RADIUS takes no payment and no deposit — order and pay at the venue.'
+                  : 'Your reservation details stay on this device. This demonstration does not send SMS, email or payment details anywhere.'}
               </AppText>
             </View>
           </>
@@ -387,12 +619,12 @@ export default function BookingScreen() {
                   <AppText style={styles.summaryVenue}>{business.name}</AppText>
                 </View>
                 <View style={styles.summaryBadge}>
-                  <AppText style={styles.summaryBadgeText}>DEMO</AppText>
+                  <AppText style={styles.summaryBadgeText}>{live ? 'LIVE' : 'DEMO'}</AppText>
                 </View>
               </View>
               <View style={styles.summaryDivider} />
               <SummaryRow icon="calendar-outline" label="Date" value={formatLongDate(selectedDay.iso)} />
-              <SummaryRow icon="time-outline" label="Time" value={time} />
+              <SummaryRow icon="time-outline" label="Time" value={timeLabel} />
               <SummaryRow
                 icon="people-outline"
                 label="Party"
@@ -420,9 +652,25 @@ export default function BookingScreen() {
 
             <View style={styles.policyCard}>
               <AppText style={styles.policyTitle}>Good to know</AppText>
-              <PolicyLine text="No payment is taken. This is a demonstration reservation." />
-              <PolicyLine text="The venue would normally confirm availability within a few minutes." />
-              <PolicyLine text="You can cancel from My bookings at any time." />
+              {live ? (
+                <>
+                  <PolicyLine text="No payment and no deposit. Order and pay at the restaurant." />
+                  <PolicyLine
+                    text={
+                      availability?.autoConfirm
+                        ? 'This restaurant confirms tables instantly.'
+                        : 'The restaurant confirms your request from its reservations dashboard.'
+                    }
+                  />
+                  <PolicyLine text="You can cancel from My bookings while the table is still upcoming." />
+                </>
+              ) : (
+                <>
+                  <PolicyLine text="No payment is taken. This is a demonstration reservation." />
+                  <PolicyLine text="The venue would normally confirm availability within a few minutes." />
+                  <PolicyLine text="You can cancel from My bookings at any time." />
+                </>
+              )}
             </View>
           </>
         ) : null}
@@ -433,7 +681,13 @@ export default function BookingScreen() {
           <Button label="Back" variant="ghost" onPress={goBack} style={styles.footerBack} />
         ) : null}
         <Button
-          label={step === 2 ? 'Confirm demo reservation' : 'Continue'}
+          label={
+            step === 2
+              ? live
+                ? 'Request reservation'
+                : 'Confirm demo reservation'
+              : 'Continue'
+          }
           icon={step === 2 ? 'checkmark' : 'arrow-forward'}
           loading={submitting}
           disabled={!canContinue}
@@ -521,6 +775,33 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingTop: 8,
   },
+  loadingBlock: {
+    paddingHorizontal: spacing.lg,
+    gap: 10,
+  },
+  blockedCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    padding: 12,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceSoft,
+  },
+  blockedText: {
+    flex: 1,
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 18,
+    color: colors.textSecondary,
+  },
+  successButton: {
+    marginTop: 18,
+  },
+  successSecondary: {
+    marginTop: 8,
+  },
   businessCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -547,13 +828,22 @@ const styles = StyleSheet.create({
     color: colors.accent,
   },
   businessName: {
-    fontFamily: fonts.bold,
-    fontSize: 14,
+    fontFamily: fonts.display,
+    fontSize: 16,
+    lineHeight: 19,
+    letterSpacing: 0.3,
+    textTransform: 'uppercase',
     color: colors.text,
   },
   businessMeta: {
     fontFamily: fonts.regular,
     fontSize: 9.5,
+    color: colors.textMuted,
+  },
+  businessNew: {
+    fontFamily: fonts.bold,
+    fontSize: 7.5,
+    letterSpacing: 0.8,
     color: colors.textMuted,
   },
   businessRating: {
@@ -653,10 +943,10 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
   },
   dateDay: {
-    fontFamily: fonts.extrabold,
-    fontSize: 20,
+    fontFamily: fonts.displayBold,
+    fontSize: 22,
     color: colors.text,
-    lineHeight: 23,
+    lineHeight: 24,
   },
   dateMonth: {
     fontFamily: fonts.bold,

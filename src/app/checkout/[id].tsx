@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -22,6 +22,9 @@ import { FormField } from '@/components/ui/FormField';
 import { ScalePressable } from '@/components/ui/ScalePressable';
 import { useToast } from '@/components/ui/Toast';
 import { getBusiness } from '@/data/businesses';
+import { isBusinessId } from '@/lib/businessModel';
+import { fetchPublicBusiness } from '@/lib/businessApi';
+import type { Business } from '@/types';
 import { useApp } from '@/lib/AppContext';
 import { useRequireAuth } from '@/lib/useRequireAuth';
 import { formatCost, pluralize } from '@/lib/utils';
@@ -74,7 +77,19 @@ export default function CheckoutScreen() {
   const { showToast } = useToast();
 
   const booking = bookings.find((item) => item.id === id);
-  const business = booking ? getBusiness(booking.businessId) : undefined;
+  // Sample bookings point at bundled ids; only live ids are looked up remotely.
+  const liveBusinessId =
+    booking && isBusinessId(booking.businessId) ? booking.businessId : null;
+  const [business, setBusiness] = useState<Business | null>(() =>
+    booking && !liveBusinessId ? (getBusiness(booking.businessId) ?? null) : null,
+  );
+
+  useEffect(() => {
+    if (!liveBusinessId) return;
+    fetchPublicBusiness(liveBusinessId)
+      .then((result) => setBusiness(result.business))
+      .catch(() => setBusiness(null));
+  }, [liveBusinessId]);
 
   const [phase, setPhase] = useState<Phase>('review');
   const [method, setMethod] = useState<PaymentMethod>('upi');

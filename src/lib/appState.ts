@@ -21,6 +21,7 @@ export interface PrivateState {
   likedPostIds: string[];
   savedPostIds: string[];
   likedReviewIds: string[];
+  commentedPostIds: string[];
   reviews: Review[];
   businessAccount: BusinessAccount;
   loyalty: LoyaltySnapshot;
@@ -53,6 +54,7 @@ function clonePrivateState(state: PrivateState): PrivateState {
     likedPostIds: [...state.likedPostIds],
     savedPostIds: [...state.savedPostIds],
     likedReviewIds: [...state.likedReviewIds],
+    commentedPostIds: [...state.commentedPostIds],
     reviews: [...state.reviews],
     businessAccount: { ...state.businessAccount },
     loyalty: { ...state.loyalty },
@@ -85,6 +87,7 @@ export function readPrivateState(raw: string | null, defaults: PrivateState): Pr
       likedPostIds: idList(stored.likedPostIds),
       savedPostIds: idList(stored.savedPostIds),
       likedReviewIds: idList(stored.likedReviewIds),
+      commentedPostIds: idList(stored.commentedPostIds),
       reviews: Array.isArray(stored.reviews) ? (stored.reviews as Review[]) : [...defaults.reviews],
       businessAccount: isRecord(business)
         ? { ...defaults.businessAccount, ...(business as Partial<BusinessAccount>) }

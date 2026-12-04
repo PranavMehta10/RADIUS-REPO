@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 
+import { budgetMatches, formatPrice } from './businessModel';
 import type { Business, MenuItem, Place, QuantityUnit, SearchFilters } from '@/types';
 
 /**
@@ -43,14 +44,8 @@ export function formatServings(
   return `Serves ${item.servings}`;
 }
 
-export const inr = new Intl.NumberFormat('en-IN', {
-  style: 'currency',
-  currency: 'INR',
-  maximumFractionDigits: 0,
-});
-
 export function formatCost(value: number) {
-  return inr.format(value).replace('₹', '₹');
+  return formatPrice(value);
 }
 
 export function haversineKm(
@@ -145,14 +140,6 @@ export function pluralize(count: number, word: string, plural?: string) {
   return `${count} ${count === 1 ? word : plural ?? `${word}s`}`;
 }
 
-export function matchesBudget(cost: number, budget: string | null) {
-  if (!budget) return true;
-  if (budget === 'Under ₹1,000') return cost < 1000;
-  if (budget === '₹1,000 – ₹2,000') return cost >= 1000 && cost <= 2000;
-  if (budget === '₹2,000 – ₹3,500') return cost > 2000 && cost <= 3500;
-  if (budget === '₹3,500+') return cost > 3500;
-  return true;
-}
 
 export function filterBusinesses(
   businesses: Business[],
@@ -165,7 +152,9 @@ export function filterBusinesses(
 
   const result = businesses.filter((business) => {
     if (filters.category !== 'all' && business.categoryId !== filters.category) return false;
-    if (!matchesBudget(business.costForTwo, filters.budget)) return false;
+    if (!budgetMatches(business.costForTwo, filters.budget, business.costForTwoKnown !== false)) {
+      return false;
+    }
     if (filters.openNow && !business.openNow) return false;
     if (filters.vegetarian && !business.facilities.includes('Vegetarian')) return false;
     if (filters.parking && !business.facilities.includes('Parking')) return false;

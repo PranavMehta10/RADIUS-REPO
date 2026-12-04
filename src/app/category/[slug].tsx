@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -12,7 +12,6 @@ import { Button, IconButton } from '@/components/ui/Button';
 import { Chip } from '@/components/ui/Chip';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Skeleton } from '@/components/ui/Skeleton';
-import { BUSINESSES } from '@/data/businesses';
 import { CATEGORIES } from '@/data/places';
 import { useApp } from '@/lib/AppContext';
 import {
@@ -20,6 +19,7 @@ import {
   filterBusinesses,
   pluralize,
 } from '@/lib/utils';
+import { usePublishedBusinesses } from '@/lib/usePublicBusiness';
 import { colors, fonts, radii, spacing } from '@/theme';
 import type { SearchFilters } from '@/types';
 
@@ -33,20 +33,18 @@ const SORTS = [
 type SortKey = SearchFilters['sort'];
 
 export default function CategoryScreen() {
-  const { slug } = useLocalSearchParams<{ slug: string }>();
+  const params = useLocalSearchParams<{ slug?: string }>();
   const insets = useSafeAreaInsets();
   const { location } = useApp();
+  const slug = typeof params.slug === 'string' ? params.slug : undefined;
   const category = CATEGORIES.find((item) => item.id === slug);
+  const { businesses, loading, error: businessError, reload } = usePublishedBusinesses();
   const [sort, setSort] = useState<SortKey>('recommended');
   const [openNow, setOpenNow] = useState(false);
   const [allCities, setAllCities] = useState(false);
-  const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    const timer = setTimeout(() => setLoading(false), 340);
-    return () => clearTimeout(timer);
-  }, []);
-
+  // The live published catalogue is filtered in memory; only venues whose
+  // category matches this screen's slug are listed.
   const visible = useMemo(() => {
     if (!category) return [];
     const filters: SearchFilters = {
@@ -55,9 +53,9 @@ export default function CategoryScreen() {
       sort,
       openNow,
     };
-    const filtered = filterBusinesses(BUSINESSES, location, filters, '');
+    const filtered = filterBusinesses(businesses, location, filters, '');
     return allCities ? filtered : filtered.filter((business) => business.city === location.city);
-  }, [allCities, category, location, openNow, sort]);
+  }, [allCities, businesses, category, location, openNow, sort]);
 
   if (!category) {
     return (
@@ -105,7 +103,8 @@ export default function CategoryScreen() {
             <View style={styles.heroPill}>
               <View style={styles.heroDot} />
               <AppText style={styles.heroPillText}>
-                {category.count} PLACES · {location.city.toUpperCase()}
+                {loading ? 'FINDING PLACES' : `${pluralize(visible.length, 'PLACE').toUpperCase()}`} ·{' '}
+                {location.city.toUpperCase()}
               </AppText>
             </View>
             <AppText style={styles.heroEyebrow}>{category.eyebrow.toUpperCase()}</AppText>
@@ -144,7 +143,11 @@ export default function CategoryScreen() {
         <View style={styles.resultHeader}>
           <View style={styles.resultCopy}>
             <AppText style={styles.resultTitle}>
-              {loading ? 'Gathering places…' : pluralize(visible.length, 'place')}
+              {businessError
+                ? 'Places unavailable'
+                : loading
+                  ? 'Gathering places…'
+                  : pluralize(visible.length, 'place')}
             </AppText>
             <AppText style={styles.resultHint}>
               {allCities
@@ -159,7 +162,17 @@ export default function CategoryScreen() {
           />
         </View>
 
-        {loading ? (
+        {businessError ? (
+          <EmptyState
+            icon="cloud-offline-outline"
+            title="Could not load places"
+            message={`${businessError} Check your connection and try again.`}
+            actionLabel="Try again"
+            onAction={() => {
+              void reload();
+            }}
+          />
+        ) : loading ? (
           <View style={styles.list}>
             {[1, 2, 3, 4].map((item) => (
               <View key={item} style={styles.skeletonRow}>
@@ -215,10 +228,10 @@ export default function CategoryScreen() {
         </View>
 
         <View style={styles.demoNote}>
-          <Ionicons name="flask-outline" size={14} color={colors.textMuted} />
+          <Ionicons name="information-circle-outline" size={14} color={colors.textMuted} />
           <AppText style={styles.demoText}>
-            Category counts, ratings and availability are sample data. Sorting, filters and the city
-            scope are functional against the local catalogue.
+            This collection lists live published venues from RADIUS. Ratings, counts and distances
+            come from the current listing data.
           </AppText>
         </View>
       </ScrollView>

@@ -67,13 +67,20 @@ export const gradients = {
 } as const;
 
 export const fonts = {
+  // Body and interface: Manrope keeps metadata, buttons and navigation legible.
   regular: 'Manrope_400Regular',
   medium: 'Manrope_500Medium',
   semibold: 'Manrope_600SemiBold',
   bold: 'Manrope_700Bold',
   extrabold: 'Manrope_800ExtraBold',
-  display: 'InstrumentSerif_400Regular',
-  displayItalic: 'InstrumentSerif_400Regular_Italic',
+  // Display: Oswald is a tall, condensed grotesque that carries the editorial
+  // date headings, poster titles and big numerals of the cinematic layout.
+  condensedMedium: 'Oswald_500Medium',
+  condensed: 'Oswald_600SemiBold',
+  condensedBold: 'Oswald_700Bold',
+  display: 'Oswald_600SemiBold',
+  displayBold: 'Oswald_700Bold',
+  displayItalic: 'Oswald_500Medium',
 } as const;
 
 export const spacing = {
@@ -94,7 +101,21 @@ export const radii = {
   md: 16,
   lg: 22,
   xl: 28,
+  poster: 26,
   pill: 999,
+} as const;
+
+/**
+ * Poster geometry. One source of truth so every poster in the app has the same
+ * portrait proportion and the horizontal rails share a snapping interval.
+ */
+export const posters = {
+  /** Main Explore poster: tall, cinematic, almost edge to edge. */
+  heroAspect: 0.66,
+  railAspect: 0.68,
+  compactAspect: 0.72,
+  railGap: 12,
+  heroPeek: 26,
 } as const;
 
 export const layout = {
@@ -147,47 +168,61 @@ export const shadows = {
 } as const;
 
 export const type = {
+  /** The oversized editorial date ("26 NOV"). */
+  date: {
+    fontFamily: fonts.displayBold,
+    fontSize: 76,
+    lineHeight: 78,
+    color: colors.text,
+    letterSpacing: -1.2,
+    textTransform: 'uppercase',
+  } as TextStyle,
+  /** Poster and screen titles set in the condensed display face. */
   display: {
     fontFamily: fonts.display,
-    fontSize: 46,
-    lineHeight: 48,
+    fontSize: 44,
+    lineHeight: 46,
     color: colors.text,
-    letterSpacing: -0.8,
+    letterSpacing: -0.4,
+    textTransform: 'uppercase',
   } as TextStyle,
   displaySmall: {
     fontFamily: fonts.display,
-    fontSize: 34,
-    lineHeight: 38,
+    fontSize: 30,
+    lineHeight: 33,
     color: colors.text,
-    letterSpacing: -0.4,
+    letterSpacing: -0.2,
+    textTransform: 'uppercase',
   } as TextStyle,
   h1: {
-    fontFamily: fonts.extrabold,
-    fontSize: 30,
-    lineHeight: 36,
+    fontFamily: fonts.display,
+    fontSize: 32,
+    lineHeight: 35,
     color: colors.text,
-    letterSpacing: -0.8,
+    letterSpacing: -0.3,
   } as TextStyle,
   h2: {
-    fontFamily: fonts.extrabold,
-    fontSize: 23,
+    fontFamily: fonts.display,
+    fontSize: 25,
     lineHeight: 29,
     color: colors.text,
-    letterSpacing: -0.5,
+    letterSpacing: -0.2,
   } as TextStyle,
   h3: {
-    fontFamily: fonts.bold,
-    fontSize: 18,
+    fontFamily: fonts.display,
+    fontSize: 20,
     lineHeight: 24,
     color: colors.text,
-    letterSpacing: -0.25,
+    letterSpacing: 0,
   } as TextStyle,
+  /** Screen headers and list titles: condensed, like the poster language. */
   title: {
-    fontFamily: fonts.bold,
-    fontSize: 15,
+    fontFamily: fonts.display,
+    fontSize: 17,
     lineHeight: 21,
     color: colors.text,
-    letterSpacing: -0.1,
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
   } as TextStyle,
   body: {
     fontFamily: fonts.regular,

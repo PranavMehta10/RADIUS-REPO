@@ -55,6 +55,13 @@
         }
       ],
       "expo-video",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow RADIUS to use the camera to scan ticket QR codes.",
+          "recordAudioAndroid": false
+        }
+      ],
       "./plugins/withAndroidCmakeObjectPath"
     ],
     "experiments": {

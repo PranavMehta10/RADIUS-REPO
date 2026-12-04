@@ -139,19 +139,8 @@ export default function AuthScreen() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.content,
-          { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 34 },
+          { paddingTop: insets.top + 48, paddingBottom: insets.bottom + 34 },
         ]}>
-        <View style={styles.topBar}>
-          <View style={styles.topBarSpacer} />
-          <IconButton
-            icon="close"
-            size={40}
-            variant="dark"
-            accessibilityLabel="Close sign in"
-            onPress={() => router.back()}
-          />
-        </View>
-
         <View style={styles.hero}>
           <Logo width={216} style={styles.heroLogo} />
           <AppText style={styles.eyebrow}>WELCOME TO RADIUS</AppText>
@@ -289,6 +278,16 @@ export default function AuthScreen() {
           By continuing you agree to the Terms and Privacy Policy of RADIUS.
         </AppText>
       </ScrollView>
+      <View
+        style={[styles.topBar, styles.topBarFloating, { top: insets.top + 8 }]}>
+        <IconButton
+          icon="close"
+          size={40}
+          variant="dark"
+          accessibilityLabel="Close sign in"
+          onPress={() => router.back()}
+        />
+      </View>
     </KeyboardAvoidingView>
   );
 }
@@ -379,10 +378,11 @@ const styles = StyleSheet.create({
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
   },
-  topBarSpacer: {
-    width: 40,
+  topBarFloating: {
+    position: 'absolute',
+    right: spacing.lg,
+    zIndex: 2,
   },
   hero: {
     marginTop: 28,

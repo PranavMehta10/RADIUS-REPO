@@ -7,7 +7,8 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { IconButton } from '@/components/ui/Button';
 import { AppText, SerifText } from '@/components/ui/AppText';
 import { useApp } from '@/lib/AppContext';
-import { CARD_ROLE, distanceKm, formatCost, formatDistance } from '@/lib/utils';
+import { costValueLabel } from '@/lib/businessModel';
+import { CARD_ROLE, distanceKm, formatDistance } from '@/lib/utils';
 import { colors, fonts, radii, shadows, spacing } from '@/theme';
 import type { Business } from '@/types';
 
@@ -114,8 +115,10 @@ export function PopularCard({
           </View>
           {!compact ? (
             <View style={styles.costRow}>
-              <AppText style={styles.cost}>{formatCost(business.costForTwo)}</AppText>
-              <AppText style={styles.costFor}>for two</AppText>
+              <AppText style={styles.cost}>{costValueLabel(business)}</AppText>
+              {business.costForTwoKnown === false ? null : (
+                <AppText style={styles.costFor}>for two</AppText>
+              )}
             </View>
           ) : null}
         </View>

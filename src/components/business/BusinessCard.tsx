@@ -5,7 +5,8 @@ import { router } from 'expo-router';
 import { Platform, Pressable, StyleSheet, View, ViewStyle } from 'react-native';
 
 import { useApp } from '@/lib/AppContext';
-import { distanceKm, formatCost, formatDistance } from '@/lib/utils';
+import { costForTwoLabel } from '@/lib/businessModel';
+import { distanceKm, formatDistance } from '@/lib/utils';
 import { colors, fonts, radii, shadows, spacing } from '@/theme';
 import type { Business } from '@/types';
 import { useToast } from '../ui/Toast';
@@ -105,7 +106,7 @@ export function BusinessCard({
             <View style={styles.metaDot} />
             <AppText style={styles.metaText}>{business.cuisine}</AppText>
             <View style={styles.metaDot} />
-            <AppText style={styles.metaText}>{formatCost(business.costForTwo)} for two</AppText>
+            <AppText style={styles.metaText}>{costForTwoLabel(business)}</AppText>
           </View>
           {offer ? (
             <View style={styles.offerPill}>
@@ -157,7 +158,7 @@ export function BusinessCard({
         />
         <View style={styles.compactBody}>
           <View style={styles.compactTitleRow}>
-            <AppText variant="title" numberOfLines={1} style={styles.compactName}>
+            <AppText variant="title" numberOfLines={2} style={styles.compactName}>
               {business.name}
             </AppText>
             <Rating value={business.rating} size={11} />
@@ -170,7 +171,7 @@ export function BusinessCard({
             <View style={styles.metaDot} />
             <AppText style={styles.compactMetaText}>{distance}</AppText>
             <View style={styles.metaDot} />
-            <AppText style={styles.compactMetaText}>{formatCost(business.costForTwo)} for two</AppText>
+            <AppText style={styles.compactMetaText}>{costForTwoLabel(business)}</AppText>
           </View>
           {offer ? (
             <View style={styles.compactOffer}>
@@ -276,7 +277,7 @@ export function BusinessCard({
           <AppText style={styles.posterMetaText}>{distance}</AppText>
         </View>
         <View style={styles.posterFooter}>
-          <AppText style={styles.posterCost}>{formatCost(business.costForTwo)} for two</AppText>
+          <AppText style={styles.posterCost}>{costForTwoLabel(business)}</AppText>
           <View style={styles.arrowCircle}>
             <Ionicons name="arrow-forward" size={13} color={colors.white} />
           </View>
@@ -553,7 +554,7 @@ const styles = StyleSheet.create({
   },
   compactImage: {
     width: 88,
-    height: 92,
+    height: 104,
     borderRadius: radii.md,
     backgroundColor: colors.surfaceRaised,
   },
@@ -569,7 +570,8 @@ const styles = StyleSheet.create({
   },
   compactName: {
     flex: 1,
-    fontSize: 14.5,
+    fontSize: 13.5,
+    lineHeight: 16.5,
   },
   compactCategory: {
     fontFamily: fonts.regular,

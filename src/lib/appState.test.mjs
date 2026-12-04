@@ -25,6 +25,7 @@ function demoDefaults() {
     likedPostIds: [],
     savedPostIds: [],
     likedReviewIds: [],
+    commentedPostIds: [],
     reviews: [{ id: 'seed-review', businessId: 'cafe-lumen', authorName: 'Seed Author' }],
     businessAccount: {
       businessId: 'miso-and-ember',

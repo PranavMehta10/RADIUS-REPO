@@ -27,6 +27,9 @@ import { Stars } from '@/components/ui/Stars';
 import { useToast } from '@/components/ui/Toast';
 import { getBusiness } from '@/data/businesses';
 import { useApp } from '@/lib/AppContext';
+import { isBusinessId } from '@/lib/businessApi';
+import { costForTwoLabel, costValueLabel } from '@/lib/businessModel';
+import { usePublicBusiness } from '@/lib/usePublicBusiness';
 import {
   distanceKm,
   formatCost,
@@ -41,7 +44,12 @@ import type { MenuItem } from '@/types';
 export default function BusinessScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const insets = useSafeAreaInsets();
-  const business = getBusiness(id);
+  const [scrolledPastHero, setScrolledPastHero] = useState(false);
+  // A Supabase id always loads live data; bundled demo ids keep the sample listing.
+  const live = isBusinessId(id);
+  const { business: liveBusiness, loading: liveLoading } = usePublicBusiness(id);
+  const demoBusiness = useMemo(() => (live ? undefined : getBusiness(id)), [id, live]);
+  const business = live ? liveBusiness : demoBusiness;
   const {
     location,
     isBusinessSaved,
@@ -54,14 +62,17 @@ export default function BusinessScreen() {
     businessAccount,
   } = useApp();
   const { showToast } = useToast();
-  const [loading, setLoading] = useState(true);
+  const [demoLoading, setDemoLoading] = useState(!live);
   const [hoursOpen, setHoursOpen] = useState(false);
   const [menuItem, setMenuItem] = useState<MenuItem | null>(null);
 
   useEffect(() => {
-    const timer = setTimeout(() => setLoading(false), 420);
+    if (live) return;
+    const timer = setTimeout(() => setDemoLoading(false), 420);
     return () => clearTimeout(timer);
-  }, []);
+  }, [live]);
+
+  const loading = live ? liveLoading : demoLoading;
 
   useEffect(() => {
     if (business) trackBusinessView(business.id);
@@ -72,22 +83,26 @@ export default function BusinessScreen() {
     [business, reviews],
   );
 
+  if (loading) {
+    return <BusinessSkeleton topInset={insets.top} />;
+  }
+
   if (!business) {
     return (
       <View style={[styles.root, { paddingTop: insets.top + 70 }]}>
         <EmptyState
           icon="storefront-outline"
           title="Place not found"
-          message="This listing may have moved. Head back and pick another place."
+          message={
+            live
+              ? 'This listing is not available. It may be unpublished or removed.'
+              : 'This listing may have moved. Head back and pick another place.'
+          }
           actionLabel="Explore"
           onAction={() => router.replace('/')}
         />
       </View>
     );
-  }
-
-  if (loading) {
-    return <BusinessSkeleton topInset={insets.top} />;
   }
 
   const saved = isBusinessSaved(business.id);
@@ -98,11 +113,13 @@ export default function BusinessScreen() {
     businessAccount.businessId === business.id && businessAccount.menu?.length
       ? businessAccount.menu
       : business.menu;
+  const hasHours = business.hours.open !== '—' && business.hours.close !== '—';
+  const hasAbout = Boolean(business.description.trim()) || business.vibes.length > 0;
 
   const share = async () => {
     try {
       await Share.share({
-        message: `${business.name} · ${business.tagline}\n${business.address}\n\nFound on RADIUS (demo app).`,
+        message: `${business.name} · ${business.tagline}\n${business.address}\n\nFound on RADIUS.`,
       });
     } catch {
       showToast('Could not open the share sheet');
@@ -130,6 +147,11 @@ export default function BusinessScreen() {
     <View style={styles.root}>
       <ScrollView
         showsVerticalScrollIndicator={false}
+        scrollEventThrottle={32}
+        onScroll={({ nativeEvent }) => {
+          const next = nativeEvent.contentOffset.y > 300;
+          setScrolledPastHero((current) => (current === next ? current : next));
+        }}
         contentContainerStyle={{ paddingBottom: 128 + insets.bottom }}>
         <View style={styles.hero}>
           <Image source={business.cover} style={StyleSheet.absoluteFill} contentFit="cover" transition={350} />
@@ -138,43 +160,16 @@ export default function BusinessScreen() {
             locations={[0, 0.32, 0.66, 1]}
             style={StyleSheet.absoluteFill}
           />
-          <View style={[styles.heroTop, { paddingTop: insets.top + 6 }]}>
-            <IconButton
-              icon="arrow-back"
-              size={42}
-              iconSize={19}
-              accessibilityLabel="Go back"
-              onPress={() => router.back()}
-            />
-            <View style={styles.heroTopRight}>
-              <IconButton
-                icon="share-outline"
-                size={42}
-                iconSize={19}
-                accessibilityLabel="Share place"
-                onPress={share}
-              />
-              <IconButton
-                icon={saved ? 'bookmark' : 'bookmark-outline'}
-                size={42}
-                iconSize={19}
-                color={saved ? colors.accent : colors.text}
-                accessibilityLabel={saved ? 'Remove from saved' : 'Save place'}
-                onPress={() => {
-                  toggleSavedBusiness(business.id);
-                  haptic();
-                  showToast(saved ? 'Removed from saved places' : 'Saved to your places');
-                }}
-              />
-            </View>
-          </View>
-
           <View style={styles.heroContent}>
             <View style={styles.heroBadgeRow}>
               <View style={styles.heroBadge}>
                 <View style={styles.liveDot} />
                 <AppText style={styles.heroBadgeText}>
-                  {business.openNow ? `OPEN UNTIL ${business.hours.close}` : 'OPENS LATER'}
+                  {hasHours
+                    ? business.openNow
+                      ? `OPEN UNTIL ${business.hours.close}`
+                      : 'OPENS LATER'
+                    : 'HOURS NOT LISTED'}
                 </AppText>
               </View>
               <View style={styles.heroBadge}>
@@ -190,15 +185,20 @@ export default function BusinessScreen() {
             </SerifText>
             <AppText style={styles.heroTagline}>{business.tagline}</AppText>
             <View style={styles.heroMeta}>
-              <Rating value={business.rating} count={business.reviewCount} size={13} />
+              {business.reviewCount > 0 ? (
+                <Rating value={business.rating} count={business.reviewCount} size={13} />
+              ) : (
+                <AppText style={styles.heroMetaText}>NEW ON RADIUS</AppText>
+              )}
               <View style={styles.metaDot} />
-              <AppText style={styles.heroMetaText}>{formatCost(business.costForTwo)} for two</AppText>
+              <AppText style={styles.heroMetaText}>{costForTwoLabel(business)}</AppText>
               <View style={styles.metaDot} />
               <AppText style={styles.heroMetaText}>{distance} away</AppText>
             </View>
           </View>
         </View>
 
+        {business.gallery.length > 0 ? (
         <View style={styles.photoStrip}>
           {business.gallery.slice(0, 3).map((image, index) => (
             <View key={index} style={styles.photoTile}>
@@ -219,6 +219,7 @@ export default function BusinessScreen() {
             </View>
           </Pressable>
         </View>
+        ) : null}
 
         <View style={styles.quickActions}>
           <QuickAction icon="call-outline" label="Call" onPress={call} />
@@ -249,49 +250,63 @@ export default function BusinessScreen() {
           </View>
         ) : null}
 
-        <View style={styles.section}>
-          <SectionTitle eyebrow="The room" title="About this place" />
-          <AppText style={styles.description}>{business.description}</AppText>
-          <View style={styles.vibeRow}>
-            {business.vibes.map((vibe) => (
-              <Chip key={vibe} label={vibe} size="sm" />
-            ))}
+        {hasAbout ? (
+          <View style={styles.section}>
+            <SectionTitle eyebrow="The room" title="About this place" />
+            {business.description.trim() ? (
+              <AppText style={styles.description}>{business.description}</AppText>
+            ) : null}
+            {business.vibes.length > 0 ? (
+              <View style={styles.vibeRow}>
+                {business.vibes.map((vibe) => (
+                  <Chip key={vibe} label={vibe} size="sm" />
+                ))}
+              </View>
+            ) : null}
           </View>
-        </View>
+        ) : null}
 
         <View style={styles.section}>
           <SectionTitle
             eyebrow="Know before you go"
             title="Good to know"
-            action={hoursOpen ? 'Hide hours' : 'All hours'}
-            onAction={() => setHoursOpen((current) => !current)}
+            action={hasHours ? (hoursOpen ? 'Hide hours' : 'All hours') : undefined}
+            onAction={hasHours ? () => setHoursOpen((current) => !current) : undefined}
           />
-          <View style={styles.facilities}>
-            {business.facilities.map((facility) => (
-              <View key={facility} style={styles.facility}>
-                <Ionicons name="checkmark" size={13} color={colors.accent} />
-                <AppText style={styles.facilityText}>{facility}</AppText>
-              </View>
-            ))}
-          </View>
-          <View style={styles.infoCard}>
-            <View style={styles.infoRow}>
-              <View style={styles.infoIcon}>
-                <Ionicons name="time-outline" size={16} color={colors.textSecondary} />
-              </View>
-              <View style={styles.infoCopy}>
-                <AppText style={styles.infoLabel}>TODAY</AppText>
-                <AppText style={styles.infoValue}>
-                  {business.hours.open} – {business.hours.close}
-                </AppText>
-              </View>
-              <View style={[styles.openPill, !business.openNow && styles.closedPill]}>
-                <AppText style={[styles.openPillText, !business.openNow && { color: colors.textMuted }]}>
-                  {business.openNow ? 'OPEN' : 'CLOSED'}
-                </AppText>
-              </View>
+          {business.facilities.length > 0 ? (
+            <View style={styles.facilities}>
+              {business.facilities.map((facility) => (
+                <View key={facility} style={styles.facility}>
+                  <Ionicons name="checkmark" size={13} color={colors.accent} />
+                  <AppText style={styles.facilityText}>{facility}</AppText>
+                </View>
+              ))}
             </View>
-            {hoursOpen ? (
+          ) : null}
+          <View style={styles.infoCard}>
+            {hasHours ? (
+              <>
+                <View style={styles.infoRow}>
+                  <View style={styles.infoIcon}>
+                    <Ionicons name="time-outline" size={16} color={colors.textSecondary} />
+                  </View>
+                  <View style={styles.infoCopy}>
+                    <AppText style={styles.infoLabel}>TODAY</AppText>
+                    <AppText style={styles.infoValue}>
+                      {business.hours.open} – {business.hours.close}
+                    </AppText>
+                  </View>
+                  <View style={[styles.openPill, !business.openNow && styles.closedPill]}>
+                    <AppText
+                      style={[styles.openPillText, !business.openNow && { color: colors.textMuted }]}>
+                      {business.openNow ? 'OPEN' : 'CLOSED'}
+                    </AppText>
+                  </View>
+                </View>
+                <View style={styles.infoDivider} />
+              </>
+            ) : null}
+            {hoursOpen && hasHours ? (
               <View style={styles.hoursList}>
                 {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(
                   (day, index) => (
@@ -331,16 +346,11 @@ export default function BusinessScreen() {
 
         {menu && menu.length > 0 ? (
           <View style={styles.section}>
-            <SectionTitle
-              eyebrow="What to order"
-              title="The menu"
-              action="Full menu"
-              onAction={() => showToast('The full menu is a sample in this demo')}
-            />
+            <SectionTitle eyebrow="What to order" title="The menu" />
             <View style={styles.averageCard}>
               <View>
                 <AppText style={styles.averageLabel}>AVERAGE COST FOR TWO</AppText>
-                <AppText style={styles.averageValue}>{formatCost(business.costForTwo)}</AppText>
+                <AppText style={styles.averageValue}>{costValueLabel(business)}</AppText>
               </View>
               <View style={styles.averageDivider} />
               <View style={styles.averageNote}>
@@ -353,7 +363,9 @@ export default function BusinessScreen() {
               <View key={menuSection.id} style={styles.menuSection}>
                 <View style={styles.menuHeader}>
                   <AppText style={styles.menuTitle}>{menuSection.name}</AppText>
-                  <AppText style={styles.menuCount}>{menuSection.items.length} dishes</AppText>
+                  <AppText style={styles.menuCount}>
+                    {pluralize(menuSection.items.length, 'dish').toUpperCase()}
+                  </AppText>
                 </View>
                 {menuSection.items.map((item, index) => {
                   const portion = formatPortion(item);
@@ -411,8 +423,20 @@ export default function BusinessScreen() {
               </View>
             ))}
             <AppText style={styles.menuNote}>
-              Sample menu and pricing. Average cost is an estimate, not a bill total.
+              {live
+                ? 'Menu and prices are published by the venue. Average cost is an estimate, not a bill total.'
+                : 'Sample menu and pricing. Average cost is an estimate, not a bill total.'}
             </AppText>
+          </View>
+        ) : live ? (
+          <View style={styles.section}>
+            <SectionTitle eyebrow="What to order" title="The menu" />
+            <EmptyState
+              icon="restaurant-outline"
+              title="No menu yet"
+              message="This venue has not published a menu. Check back before you visit."
+              compact
+            />
           </View>
         ) : null}
 
@@ -437,11 +461,20 @@ export default function BusinessScreen() {
 
         <View style={styles.section}>
           <SectionTitle
-            eyebrow={`${pluralize(businessReviews.length, 'review')} · sample data`}
+            eyebrow={
+              businessReviews.length > 0
+                ? live
+                  ? pluralize(businessReviews.length, 'review')
+                  : `${pluralize(businessReviews.length, 'review')} · sample data`
+                : live
+                  ? 'No reviews yet'
+                  : 'No sample reviews'
+            }
             title="What people say"
             action="Write a review"
             onAction={writeReview}
           />
+          {businessReviews.length > 0 || !live ? (
           <View style={styles.ratingSummary}>
             <View style={styles.ratingBig}>
               <AppText style={styles.ratingValue}>{business.rating.toFixed(1)}</AppText>
@@ -465,6 +498,7 @@ export default function BusinessScreen() {
               ))}
             </View>
           </View>
+          ) : null}
 
           <View style={styles.reviewCta}>
             <ProfileAvatar size={36} />
@@ -538,7 +572,11 @@ export default function BusinessScreen() {
               <EmptyState
                 icon="chatbubble-ellipses-outline"
                 title="Be the first to review"
-                message="This listing has no sample reviews yet. Your visit could start the conversation."
+                message={
+                  live
+                    ? 'No one has reviewed this place yet. Share how your visit went.'
+                    : 'This listing has no sample reviews yet. Your visit could start the conversation.'
+                }
                 actionLabel="Write a review"
                 onAction={writeReview}
                 compact
@@ -571,16 +609,54 @@ export default function BusinessScreen() {
         <View style={styles.demoNote}>
           <Ionicons name="flask-outline" size={14} color={colors.textMuted} />
           <AppText style={styles.demoText}>
-            This listing, menu, offer and its reviews are sample data. Directions open your maps app;
-            reservations are simulated and clearly marked as demonstration.
+            {live
+              ? 'This listing and its menu are published by the venue on RADIUS. Offers, reviews and availability are not shown for live listings yet, and reservations are simulated.'
+              : 'This listing, menu, offer and its reviews are sample data. Directions open your maps app; reservations are simulated and clearly marked as demonstration.'}
           </AppText>
         </View>
       </ScrollView>
 
+      {scrolledPastHero ? (
+        <View
+          pointerEvents="none"
+          style={[styles.scrolledHeaderBg, { height: insets.top + 58 }]}
+        />
+      ) : null}
+      <View style={[styles.heroTop, { paddingTop: insets.top + 6 }]}>
+        <IconButton
+          icon="arrow-back"
+          size={42}
+          iconSize={19}
+          accessibilityLabel="Go back"
+          onPress={() => router.back()}
+        />
+        <View style={styles.heroTopRight}>
+          <IconButton
+            icon="share-outline"
+            size={42}
+            iconSize={19}
+            accessibilityLabel="Share place"
+            onPress={share}
+          />
+          <IconButton
+            icon={saved ? 'bookmark' : 'bookmark-outline'}
+            size={42}
+            iconSize={19}
+            color={saved ? colors.accent : colors.text}
+            accessibilityLabel={saved ? 'Remove from saved' : 'Save place'}
+            onPress={() => {
+              toggleSavedBusiness(business.id);
+              haptic();
+              showToast(saved ? 'Removed from saved places' : 'Saved to your places');
+            }}
+          />
+        </View>
+      </View>
+
       <View style={[styles.stickyBar, { paddingBottom: Math.max(insets.bottom, 12) }]}>
         <View style={styles.stickyCopy}>
           <AppText style={styles.stickyLabel}>AVERAGE FOR TWO</AppText>
-          <AppText style={styles.stickyPrice}>{formatCost(business.costForTwo)}</AppText>
+          <AppText style={styles.stickyPrice}>{costValueLabel(business)}</AppText>
         </View>
         <View style={styles.stickyActions}>
           <IconButton
@@ -778,6 +854,16 @@ const styles = StyleSheet.create({
     height: 470,
     overflow: 'hidden',
     backgroundColor: colors.surface,
+  },
+  scrolledHeaderBg: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    zIndex: 9,
+    backgroundColor: colors.background,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
   },
   heroTop: {
     position: 'absolute',
@@ -1167,13 +1253,17 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.025)',
   },
   menuTitle: {
-    fontFamily: fonts.bold,
-    fontSize: 12,
+    fontFamily: fonts.display,
+    fontSize: 16,
+    lineHeight: 19,
+    letterSpacing: 0.5,
+    textTransform: 'uppercase',
     color: colors.text,
   },
   menuCount: {
     fontFamily: fonts.medium,
-    fontSize: 8.5,
+    fontSize: 9,
+    letterSpacing: 0.8,
     color: colors.textMuted,
   },
   menuItem: {
@@ -1295,7 +1385,7 @@ const styles = StyleSheet.create({
   },
   menuName: {
     fontFamily: fonts.semibold,
-    fontSize: 12,
+    fontSize: 13.5,
     color: colors.text,
   },
   signaturePill: {
@@ -1652,7 +1742,7 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingHorizontal: spacing.lg,
     paddingTop: 12,
-    backgroundColor: 'rgba(10,8,8,0.96)',
+    backgroundColor: colors.background,
     borderTopWidth: 1,
     borderTopColor: colors.border,
   },

@@ -118,6 +118,8 @@ export interface Business {
   rating: number;
   reviewCount: number;
   costForTwo: number;
+  /** False when the venue has not published an average cost for two. */
+  costForTwoKnown?: boolean;
   priceLevel: 1 | 2 | 3 | 4;
   cover: ImageRef;
   gallery: ImageRef[];

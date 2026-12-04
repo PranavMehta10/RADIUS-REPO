@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
+import { useMemo } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -12,9 +13,10 @@ import { ScalePressable } from '@/components/ui/ScalePressable';
 import { SearchBar } from '@/components/ui/SearchBar';
 import { SectionHeader } from '@/components/ui/SectionHeader';
 import { Wordmark } from '@/components/ui/Wordmark';
-import { BUSINESSES } from '@/data/businesses';
 import { CATEGORIES } from '@/data/places';
 import { useApp } from '@/lib/AppContext';
+import { countBusinessesByCategory } from '@/lib/businessModel';
+import { usePublishedBusinesses } from '@/lib/usePublicBusiness';
 import { colors, fonts, layout, radii, spacing } from '@/theme';
 import type { Category } from '@/types';
 
@@ -32,9 +34,20 @@ export default function CategoriesScreen() {
   const { location } = useApp();
   const featured = CATEGORIES[0];
   const rest = CATEGORIES.slice(1);
-  const curated = BUSINESSES.filter(
-    (business) => business.city === location.city && (business.trending || business.newcomer),
-  ).slice(0, 5);
+  const { businesses, loading, error, reload } = usePublishedBusinesses();
+
+  // Same live catalogue and city scope as the category pages, so a tile's
+  // count always equals what its page lists.
+  const counts = useMemo(
+    () => countBusinessesByCategory(businesses, location.city),
+    [businesses, location.city],
+  );
+
+  const curated = businesses
+    .filter(
+      (business) => business.city === location.city && (business.trending || business.newcomer),
+    )
+    .slice(0, 5);
 
   return (
     <View style={styles.root}>
@@ -54,8 +67,8 @@ export default function CategoriesScreen() {
 
         <View style={styles.hero}>
           <AppText style={styles.eyebrow}>FOLLOW YOUR CURIOSITY</AppText>
-          <SerifText size={42} lineHeight={44}>
-            Twelve ways to{'\n'}spend a <SerifText size={42} italic color={colors.accent}>day.</SerifText>
+          <SerifText size={50} lineHeight={50}>
+            TWELVE WAYS{'\n'}TO SPEND A <SerifText size={50} italic color={colors.accentHot}>DAY.</SerifText>
           </SerifText>
           <AppText style={styles.lede}>
             From long lunches to late encores. Pick a mood, and we will find the room.
@@ -81,14 +94,40 @@ export default function CategoriesScreen() {
         </View>
 
         <View style={styles.heroCategoryWrap}>
-          <CategoryHero category={featured} />
+          <CategoryHero
+            category={featured}
+            count={counts[featured.id] ?? 0}
+            loading={loading}
+          />
         </View>
+
+        {error ? (
+          <View style={styles.countNote}>
+            <Ionicons name="cloud-offline-outline" size={14} color={colors.textMuted} />
+            <AppText style={styles.countNoteText}>
+              Live counts are unavailable right now. Categories still open normally.
+            </AppText>
+            <Chip
+              label="Retry"
+              size="sm"
+              onPress={() => {
+                void reload();
+              }}
+            />
+          </View>
+        ) : null}
 
         <View style={styles.sectionGap}>
           <SectionHeader eyebrow="The full edit" title="Browse everything" />
           <View style={styles.grid}>
             {rest.map((category, index) => (
-              <CategoryTile key={category.id} category={category} tall={index % 5 === 0} />
+              <CategoryTile
+                key={category.id}
+                category={category}
+                tall={index % 5 === 0}
+                count={counts[category.id] ?? 0}
+                loading={loading}
+              />
             ))}
           </View>
         </View>
@@ -140,14 +179,23 @@ export default function CategoriesScreen() {
   );
 }
 
-function CategoryHero({ category }: { category: Category }) {
+function CategoryHero({
+  category,
+  count,
+  loading,
+}: {
+  category: Category;
+  count: number;
+  loading: boolean;
+}) {
+  const countLabel = loading ? '—' : `${count} ${count === 1 ? 'PLACE' : 'PLACES'}`;
   return (
     <ScalePressable
       onPress={() => router.push({ pathname: '/category/[slug]', params: { slug: category.id } })}
       scaleTo={0.985}
       style={styles.heroCard}
       accessibilityRole="button"
-      accessibilityLabel={`${category.name}, ${category.count} places`}>
+      accessibilityLabel={`${category.name}, ${loading ? 'loading places' : `${count} places`}`}>
       <Image source={category.image} style={StyleSheet.absoluteFill} contentFit="cover" transition={300} />
       <LinearGradient
         colors={['rgba(8,8,8,0.02)', 'rgba(8,8,8,0.35)', 'rgba(6,4,5,0.95)']}
@@ -159,7 +207,7 @@ function CategoryHero({ category }: { category: Category }) {
           <AppText style={styles.heroTagText}>MOST EXPLORED</AppText>
         </View>
         <View style={styles.heroCount}>
-          <AppText style={styles.heroCountText}>{category.count} PLACES</AppText>
+          <AppText style={styles.heroCountText}>{countLabel}</AppText>
         </View>
       </View>
       <View style={styles.heroCardContent}>
@@ -178,14 +226,24 @@ function CategoryHero({ category }: { category: Category }) {
   );
 }
 
-function CategoryTile({ category, tall }: { category: Category; tall: boolean }) {
+function CategoryTile({
+  category,
+  tall,
+  count,
+  loading,
+}: {
+  category: Category;
+  tall: boolean;
+  count: number;
+  loading: boolean;
+}) {
   return (
     <ScalePressable
       onPress={() => router.push({ pathname: '/category/[slug]', params: { slug: category.id } })}
       scaleTo={0.98}
       style={[styles.tile, tall && styles.tileTall]}
       accessibilityRole="button"
-      accessibilityLabel={`${category.name}, ${category.count} places`}>
+      accessibilityLabel={`${category.name}, ${loading ? 'loading places' : `${count} places`}`}>
       <Image source={category.image} style={StyleSheet.absoluteFill} contentFit="cover" transition={250} />
       <LinearGradient
         colors={['rgba(8,8,8,0.05)', 'rgba(6,4,5,0.88)']}
@@ -193,7 +251,7 @@ function CategoryTile({ category, tall }: { category: Category; tall: boolean })
         style={StyleSheet.absoluteFill}
       />
       <View style={styles.tileTop}>
-        <AppText style={styles.tileCount}>{category.count}</AppText>
+        <AppText style={styles.tileCount}>{loading ? '—' : count}</AppText>
       </View>
       <View style={styles.tileCopy}>
         <AppText style={styles.tileEyebrow}>{category.eyebrow.toUpperCase()}</AppText>
@@ -353,6 +411,25 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  countNote: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: spacing.lg,
+    marginTop: 18,
+    padding: 10,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceSoft,
+  },
+  countNoteText: {
+    flex: 1,
+    fontFamily: fonts.regular,
+    fontSize: 9.5,
+    lineHeight: 14,
+    color: colors.textMuted,
   },
   sectionGap: {
     marginTop: 34,

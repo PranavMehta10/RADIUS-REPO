@@ -49,6 +49,13 @@ import {
   type PrivateState,
 } from './appState';
 import { loadPicture } from './profileImage';
+import {
+  addPostLike,
+  addPostSave,
+  fetchMyInteractions,
+  removePostLike,
+  removePostSave,
+} from './reelsApi';
 import { getSupabaseClient, isSupabaseConfigured, supabaseConfigError } from './supabase';
 
 interface PersistedState {
@@ -58,6 +65,7 @@ interface PersistedState {
   likedPostIds: string[];
   savedPostIds: string[];
   likedReviewIds: string[];
+  commentedPostIds: string[];
   reviews: Review[];
   bookings: Booking[];
   profile: UserProfile;
@@ -81,8 +89,10 @@ interface AppContextValue extends PersistedState {
   trackBusinessView: (businessId: string) => void;
   togglePostLike: (postId: string) => void;
   togglePostSave: (postId: string) => void;
+  togglePostComment: (postId: string) => void;
   isPostLiked: (postId: string) => boolean;
   isPostSaved: (postId: string) => boolean;
+  isPostCommented: (postId: string) => boolean;
   toggleReviewLike: (reviewId: string) => void;
   isReviewLiked: (reviewId: string) => boolean;
   addReview: (review: Review) => void;
@@ -117,6 +127,7 @@ const DEFAULT_PRIVATE_STATE: PrivateState = {
   likedPostIds: [],
   savedPostIds: [],
   likedReviewIds: [],
+  commentedPostIds: [],
   reviews: REVIEWS,
   businessAccount: BUSINESS_ACCOUNT,
   loyalty: {
@@ -348,6 +359,29 @@ export function AppProvider({ children }: PropsWithChildren) {
     };
   }, [authUserId, hydrated]);
 
+  // Likes and saves are owned by the database. Merge the server's rows over
+  // the local cache so they survive a relaunch or a different device, and a
+  // reel already liked elsewhere never shows as unliked here.
+  useEffect(() => {
+    if (!isSupabaseConfigured || !authUserId) return;
+
+    let active = true;
+    fetchMyInteractions()
+      .then(({ likedPostIds, savedPostIds }) => {
+        if (!active) return;
+        setState((current) => ({
+          ...current,
+          likedPostIds: [...new Set([...current.likedPostIds, ...likedPostIds])],
+          savedPostIds: [...new Set([...current.savedPostIds, ...savedPostIds])],
+        }));
+      })
+      .catch(() => undefined);
+
+    return () => {
+      active = false;
+    };
+  }, [authUserId]);
+
   // Persist the private rows under the account that owns them. Writes are
   // skipped until the current user's cache has actually been loaded, so one
   // account can never overwrite another's storage.
@@ -360,6 +394,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       likedPostIds: state.likedPostIds,
       savedPostIds: state.savedPostIds,
       likedReviewIds: state.likedReviewIds,
+      commentedPostIds: state.commentedPostIds,
       reviews: state.reviews,
       businessAccount: state.businessAccount,
       loyalty: {
@@ -381,6 +416,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     state.likedPostIds,
     state.savedPostIds,
     state.likedReviewIds,
+    state.commentedPostIds,
     state.reviews,
     state.businessAccount,
     state.profile.tier,
@@ -505,21 +541,70 @@ export function AppProvider({ children }: PropsWithChildren) {
     }));
   }, []);
 
-  const togglePostLike = useCallback((postId: string) => {
-    setState((current) => ({
-      ...current,
-      likedPostIds: current.likedPostIds.includes(postId)
-        ? current.likedPostIds.filter((id) => id !== postId)
-        : [...current.likedPostIds, postId],
-    }));
-  }, []);
+  const togglePostLike = useCallback(async (postId: string) => {
+    // The row is the source of truth: decide from what the server says we had.
+    let willLike = true;
+    setState((current) => {
+      willLike = !current.likedPostIds.includes(postId);
+      return {
+        ...current,
+        likedPostIds: willLike
+          ? [...current.likedPostIds, postId]
+          : current.likedPostIds.filter((id) => id !== postId),
+      };
+    });
 
-  const togglePostSave = useCallback((postId: string) => {
+    if (!isSupabaseConfigured || !authUserId) return;
+
+    try {
+      if (willLike) await addPostLike(postId);
+      else await removePostLike(postId);
+    } catch (error) {
+      // Roll the optimistic update back so the count never drifts from the DB.
+      setState((current) => ({
+        ...current,
+        likedPostIds: willLike
+          ? current.likedPostIds.filter((id) => id !== postId)
+          : [...current.likedPostIds, postId],
+      }));
+      throw error;
+    }
+  }, [authUserId, isSupabaseConfigured]);
+
+  const togglePostSave = useCallback(async (postId: string) => {
+    let willSave = true;
+    setState((current) => {
+      willSave = !current.savedPostIds.includes(postId);
+      return {
+        ...current,
+        savedPostIds: willSave
+          ? [...current.savedPostIds, postId]
+          : current.savedPostIds.filter((id) => id !== postId),
+      };
+    });
+
+    if (!isSupabaseConfigured || !authUserId) return;
+
+    try {
+      if (willSave) await addPostSave(postId);
+      else await removePostSave(postId);
+    } catch (error) {
+      setState((current) => ({
+        ...current,
+        savedPostIds: willSave
+          ? current.savedPostIds.filter((id) => id !== postId)
+          : [...current.savedPostIds, postId],
+      }));
+      throw error;
+    }
+  }, [authUserId, isSupabaseConfigured]);
+
+  const togglePostComment = useCallback((postId: string) => {
     setState((current) => ({
       ...current,
-      savedPostIds: current.savedPostIds.includes(postId)
-        ? current.savedPostIds.filter((id) => id !== postId)
-        : [...current.savedPostIds, postId],
+      commentedPostIds: current.commentedPostIds.includes(postId)
+        ? current.commentedPostIds.filter((id) => id !== postId)
+        : [...current.commentedPostIds, postId],
     }));
   }, []);
 
@@ -780,8 +865,10 @@ export function AppProvider({ children }: PropsWithChildren) {
       trackBusinessView,
       togglePostLike,
       togglePostSave,
+      togglePostComment,
       isPostLiked: (postId: string) => state.likedPostIds.includes(postId),
       isPostSaved: (postId: string) => state.savedPostIds.includes(postId),
+      isPostCommented: (postId: string) => state.commentedPostIds?.includes(postId),
       toggleReviewLike,
       isReviewLiked: (reviewId: string) => state.likedReviewIds.includes(reviewId),
       addReview,
@@ -810,6 +897,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       trackBusinessView,
       togglePostLike,
       togglePostSave,
+      togglePostComment,
       toggleReviewLike,
       addReview,
       addBooking,

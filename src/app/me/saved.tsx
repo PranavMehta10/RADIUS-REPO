@@ -1,6 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -9,11 +11,14 @@ import { AppText, SerifText } from '@/components/ui/AppText';
 import { IconButton } from '@/components/ui/Button';
 import { Chip } from '@/components/ui/Chip';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { BUSINESSES } from '@/data/businesses';
+import { ScalePressable } from '@/components/ui/ScalePressable';
+import { getBusiness } from '@/data/businesses';
 import { useApp } from '@/lib/AppContext';
+import { listPublishedBusinesses } from '@/lib/businessApi';
+import { fetchSavedReels, type SavedReel } from '@/lib/reelsApi';
 import { useRequireAuth } from '@/lib/useRequireAuth';
 import { colors, fonts, spacing } from '@/theme';
-import type { CategoryId } from '@/types';
+import type { Business, CategoryId } from '@/types';
 
 const FILTERS: { key: CategoryId | 'all'; label: string }[] = [
   { key: 'all', label: 'All saved' },
@@ -26,12 +31,41 @@ const FILTERS: { key: CategoryId | 'all'; label: string }[] = [
 export default function SavedScreen() {
   const insets = useSafeAreaInsets();
   const { ready } = useRequireAuth();
-  const { savedBusinessIds, hydrated } = useApp();
+  const { savedBusinessIds, savedPostIds, hydrated } = useApp();
   const [filter, setFilter] = useState<CategoryId | 'all'>('all');
+  const [liveBusinesses, setLiveBusinesses] = useState<Business[]>([]);
+  const [savedReels, setSavedReels] = useState<SavedReel[]>([]);
 
+  useEffect(() => {
+    listPublishedBusinesses().then(setLiveBusinesses).catch(() => setLiveBusinesses([]));
+  }, []);
+
+  // Saved reels live in Supabase (post_saves); resolve them to displayable
+  // cards so they can be opened again from the Feed.
+  useEffect(() => {
+    let active = true;
+    fetchSavedReels(savedPostIds)
+      .then((reels) => {
+        if (active) setSavedReels(reels);
+      })
+      .catch(() => {
+        if (active) setSavedReels([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [savedPostIds]);
+
+  // Keep the order the guest saved things in; resolve live and demo listings.
   const saved = useMemo(
-    () => BUSINESSES.filter((business) => savedBusinessIds.includes(business.id)),
-    [savedBusinessIds],
+    () =>
+      savedBusinessIds
+        .map(
+          (savedId) =>
+            liveBusinesses.find((business) => business.id === savedId) ?? getBusiness(savedId),
+        )
+        .filter((business): business is Business => Boolean(business)),
+    [liveBusinesses, savedBusinessIds],
   );
 
   const visible = useMemo(
@@ -139,6 +173,58 @@ export default function SavedScreen() {
           />
         )}
 
+        {savedReels.length > 0 ? (
+          <View style={styles.reelSection}>
+            <View style={styles.reelHeader}>
+              <AppText style={styles.eyebrow}>YOUR REELS</AppText>
+              <AppText style={styles.reelTitle}>Saved reels</AppText>
+            </View>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.reelRow}>
+              {savedReels.map((reel) => (
+                <ScalePressable
+                  key={reel.id}
+                  scaleTo={0.97}
+                  style={styles.reelCard}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open saved reel from ${reel.businessName}`}
+                  onPress={() =>
+                    router.push({ pathname: '/feed', params: { postId: reel.id } })
+                  }>
+                  {reel.cover ? (
+                    <Image
+                      source={reel.cover}
+                      style={StyleSheet.absoluteFill}
+                      contentFit="cover"
+                      transition={200}
+                    />
+                  ) : null}
+                  <LinearGradient
+                    colors={['rgba(8,8,8,0.1)', 'rgba(6,4,5,0.92)']}
+                    locations={[0.3, 1]}
+                    style={StyleSheet.absoluteFill}
+                  />
+                  <View style={styles.reelPlay}>
+                    <Ionicons name="play" size={13} color={colors.white} />
+                  </View>
+                  <View style={styles.reelCopy}>
+                    <AppText style={styles.reelName} numberOfLines={1}>
+                      {reel.businessName}
+                    </AppText>
+                    {reel.caption ? (
+                      <AppText style={styles.reelCaption} numberOfLines={2}>
+                        {reel.caption}
+                      </AppText>
+                    ) : null}
+                  </View>
+                </ScalePressable>
+              ))}
+            </ScrollView>
+          </View>
+        ) : null}
+
         {saved.length > 0 ? (
           <View style={styles.tipCard}>
             <View style={styles.tipIcon}>
@@ -243,6 +329,62 @@ const styles = StyleSheet.create({
   loadingText: {
     fontFamily: fonts.medium,
     fontSize: 11,
+    color: colors.textMuted,
+  },
+  reelSection: {
+    marginTop: 28,
+    gap: 12,
+  },
+  reelHeader: {
+    paddingHorizontal: spacing.lg,
+    gap: 6,
+  },
+  reelTitle: {
+    fontFamily: fonts.bold,
+    fontSize: 17,
+    color: colors.text,
+  },
+  reelRow: {
+    gap: 10,
+    paddingHorizontal: spacing.lg,
+  },
+  reelCard: {
+    width: 132,
+    height: 186,
+    borderRadius: 18,
+    overflow: 'hidden',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    justifyContent: 'flex-end',
+  },
+  reelPlay: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: 'rgba(8,8,8,0.55)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.2)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingLeft: 1,
+  },
+  reelCopy: {
+    padding: 10,
+    gap: 2,
+  },
+  reelName: {
+    fontFamily: fonts.bold,
+    fontSize: 11.5,
+    color: colors.text,
+  },
+  reelCaption: {
+    fontFamily: fonts.regular,
+    fontSize: 9,
+    lineHeight: 12.5,
     color: colors.textMuted,
   },
   tipCard: {

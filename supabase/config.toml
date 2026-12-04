@@ -1,0 +1,16 @@
+# Minimal Supabase CLI configuration for RADIUS.
+#
+# This project uses the CLI only to bundle and deploy the two payment Edge
+# Functions to STAGING (vjllbcvcrcakvsjfzzaz). Local `supabase start`
+# settings are intentionally omitted.
+project_id = "radius"
+
+[functions.razorpay-webhook]
+# Razorpay cannot send an Authorization header. The HMAC over the raw body is
+# the credential and is verified inside Postgres, so the platform JWT check must
+# stay off or every delivery is answered with 401.
+verify_jwt = false
+
+[functions.payment-callback]
+# Public browser redirect target for Razorpay payment links (GET, no JWT).
+verify_jwt = false

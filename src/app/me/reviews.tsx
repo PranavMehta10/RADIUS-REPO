@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -12,11 +12,12 @@ import { Button, IconButton } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ScalePressable } from '@/components/ui/ScalePressable';
 import { useToast } from '@/components/ui/Toast';
-import { BUSINESSES, getBusiness } from '@/data/businesses';
+import { getBusiness } from '@/data/businesses';
+import { listPublishedBusinesses } from '@/lib/businessApi';
 import { useApp } from '@/lib/AppContext';
 import { useRequireAuth } from '@/lib/useRequireAuth';
 import { colors, fonts, radii, spacing } from '@/theme';
-import type { Review } from '@/types';
+import type { Business, Review } from '@/types';
 
 type Filter = 'all' | 'video' | 'photo';
 
@@ -26,14 +27,23 @@ export default function MyReviewsScreen() {
   const { reviews, profile, hydrated, likedReviewIds } = useApp();
   const { showToast } = useToast();
   const [filter, setFilter] = useState<Filter>('all');
+  const [businesses, setBusinesses] = useState<Business[]>([]);
+
+  useEffect(() => {
+    listPublishedBusinesses().then(setBusinesses).catch(() => setBusinesses([]));
+  }, []);
   const [composerOpen, setComposerOpen] = useState(false);
 
   const mine = useMemo(
     () =>
       reviews
         .filter((review) => review.authorName === profile.name)
-        .map((review) => ({ review, business: getBusiness(review.businessId) })),
-    [profile.name, reviews],
+        .map((review) => ({
+          review,
+          business:
+            businesses.find((b) => b.id === review.businessId) ?? getBusiness(review.businessId),
+        })),
+    [profile.name, reviews, businesses],
   );
 
   const videoCount = mine.filter((item) => item.review.isVideo).length;
@@ -52,7 +62,7 @@ export default function MyReviewsScreen() {
     const bookingIds = new Set(
       mine.map((item) => item.review.businessId),
     );
-    return BUSINESSES.filter(
+    return businesses.filter(
       (business) =>
         business.bookingAvailable || mine.some((item) => item.review.businessId === business.id),
     )
@@ -62,7 +72,7 @@ export default function MyReviewsScreen() {
         return bVisited - aVisited || b.rating - a.rating;
       })
       .slice(0, 6);
-  }, [mine]);
+  }, [businesses, mine]);
 
   if (!ready) return null;
 
@@ -271,9 +281,9 @@ function FilterChip({
       accessibilityRole="tab"
       accessibilityState={{ selected: active }}
       style={[styles.filterChip, active && styles.filterChipActive]}>
-      <AppText style={[styles.filterLabel, active && { color: colors.white }]}>{label}</AppText>
+      <AppText style={[styles.filterLabel, active && { color: colors.ink }]}>{label}</AppText>
       <View style={[styles.filterCount, active && styles.filterCountActive]}>
-        <AppText style={[styles.filterCountText, active && { color: colors.white }]}>{count}</AppText>
+        <AppText style={[styles.filterCountText, active && { color: colors.ink }]}>{count}</AppText>
       </View>
     </Pressable>
   );
@@ -491,8 +501,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceSoft,
   },
   filterChipActive: {
-    backgroundColor: colors.accent,
-    borderColor: colors.accent,
+    backgroundColor: colors.white,
+    borderColor: colors.white,
   },
   filterLabel: {
     fontFamily: fonts.semibold,

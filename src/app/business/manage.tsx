@@ -1,74 +1,199 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { router } from 'expo-router';
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useMemo, useState } from 'react';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppText, SerifText } from '@/components/ui/AppText';
-import { Avatar } from '@/components/ui/Avatar';
 import { Button, IconButton } from '@/components/ui/Button';
+import { EmptyState } from '@/components/ui/EmptyState';
 import { ScalePressable } from '@/components/ui/ScalePressable';
 import { useToast } from '@/components/ui/Toast';
-import { DEMO_RESERVATIONS } from '@/data/account';
-import { getBusiness } from '@/data/businesses';
+import { eventStatusLabel, formatEventDate, formatMoney, type EventSummary } from '@/lib/eventModel';
+import { listManagedEvents } from '@/lib/eventApi';
+import {
+  fetchBusinessReservations,
+  reviewReservation,
+  updateReservationStatus,
+} from '@/lib/reservationApi';
+import {
+  formatSlotLabel,
+  statusLabel,
+  type Reservation,
+  type ReservationStatus,
+} from '@/lib/reservationModel';
 import { useApp } from '@/lib/AppContext';
+import { useMyBusinesses } from '@/lib/useBusinesses';
 import { useRequireAuth } from '@/lib/useRequireAuth';
-import { formatCost, pluralize } from '@/lib/utils';
+import { costForTwoLabel, EMPTY_COVER, type ManagedBusiness } from '@/lib/businessModel';
+import { composeAddress } from '@/lib/businessModel';
 import { colors, fonts, radii, shadows, spacing } from '@/theme';
 
-type ReservationStatus = 'pending' | 'confirmed' | 'declined' | 'seated';
+type LoadState = 'loading' | 'ready' | 'error';
 
-interface ManagedReservation {
-  id: string;
-  guest: string;
-  guests: number;
-  time: string;
-  date: string;
-  status: ReservationStatus;
-  note: string;
-  initials: string;
+function dateLabel(date: string): string {
+  const [year, month, day] = date.split('-').map(Number);
+  if (!year || !month || !day) return date;
+  return new Date(year, month - 1, day).toLocaleDateString('en-IN', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+  });
 }
 
-const INITIAL_RESERVATIONS: ManagedReservation[] = DEMO_RESERVATIONS.map((reservation) => ({
-  ...reservation,
-  status: reservation.status as ReservationStatus,
-}));
-
-const PUBLIC_BUSINESS_ID = 'miso-and-ember';
+function todayIso(): string {
+  const now = new Date();
+  const month = `${now.getMonth() + 1}`.padStart(2, '0');
+  const day = `${now.getDate()}`.padStart(2, '0');
+  return `${now.getFullYear()}-${month}-${day}`;
+}
 
 export default function BusinessManageScreen() {
   const insets = useSafeAreaInsets();
   // Reservations are guest data for the venue; only a signed-in account may
   // open the dashboard (it is also linked from the signed-in profile).
   const { ready } = useRequireAuth('/business/manage');
-  const { businessAccount, reviews, haptic } = useApp();
+  const { haptic } = useApp();
   const { showToast } = useToast();
-  const [day, setDay] = useState<'Today' | 'Tomorrow'>('Today');
-  const [reservations, setReservations] = useState<ManagedReservation[]>(INITIAL_RESERVATIONS);
+  const { status: businessesStatus, businesses, error: businessesError, reload } = useMyBusinesses();
 
-  const publicBusiness = getBusiness(PUBLIC_BUSINESS_ID);
-  const accountReviews = reviews.filter((review) => review.businessId === PUBLIC_BUSINESS_ID);
-  const accountOffers = businessAccount.offers ?? [];
-  const visibleReservations = reservations.filter((reservation) => reservation.date === day);
-  const pendingCount = visibleReservations.filter(
-    (reservation) => reservation.status === 'pending',
-  ).length;
-  const confirmedCount = visibleReservations.filter(
-    (reservation) => reservation.status === 'confirmed',
-  ).length;
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const business =
+    businesses.find((venue) => venue.id === selectedId) ?? businesses[0] ?? null;
+  const businessId = business?.id ?? null;
 
-  const updateStatus = (id: string, status: ReservationStatus) => {
-    setReservations((current) =>
-      current.map((reservation) =>
-        reservation.id === id ? { ...reservation, status } : reservation,
-      ),
-    );
-    haptic();
-  };
+  const [reservations, setReservations] = useState<Reservation[]>([]);
+  const [events, setEvents] = useState<EventSummary[]>([]);
+  const [state, setState] = useState<LoadState>('loading');
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  // Reloads on every focus, not just on mount: approve/decline/seat happen in
+  // the reservations screen, so returning here must show the new counts.
+  // State changes happen only inside promise callbacks, so this never sets
+  // state synchronously.
+  useFocusEffect(
+    useCallback(() => {
+    if (!businessId) return undefined;
+    let alive = true;
+    Promise.all([fetchBusinessReservations(businessId), listManagedEvents(businessId)])
+      .then(([rows, eventRows]) => {
+        if (!alive) return;
+        setReservations(rows);
+        setEvents(eventRows);
+        setError(null);
+        setState('ready');
+      })
+      .catch((loadError: unknown) => {
+        if (!alive) return;
+        setError(loadError instanceof Error ? loadError.message : 'Could not load your dashboard.');
+        setState('error');
+      });
+    return () => {
+      alive = false;
+    };
+    }, [businessId]),
+  );
+
+  const reloadData = useCallback(async () => {
+    if (!businessId) return [];
+    const [rows, eventRows] = await Promise.all([
+      fetchBusinessReservations(businessId),
+      listManagedEvents(businessId),
+    ]);
+    setReservations(rows);
+    setEvents(eventRows);
+    setError(null);
+    setState('ready');
+    return rows;
+  }, [businessId]);
+
+  const refresh = useCallback(async () => {
+    if (!businessId) return;
+    setRefreshing(true);
+    try {
+      await reloadData();
+    } catch (loadError) {
+      showToast(loadError instanceof Error ? loadError.message : 'Could not refresh');
+    } finally {
+      setRefreshing(false);
+    }
+  }, [businessId, reloadData, showToast]);
+
+  const act = useCallback(
+    async (reservation: Reservation, action: 'confirm' | 'decline' | 'seated') => {
+      setBusyId(reservation.id);
+      try {
+        if (action === 'seated') {
+          await updateReservationStatus(reservation.id, 'seated');
+        } else {
+          await reviewReservation(reservation.id, action === 'confirm' ? 'confirmed' : 'declined');
+        }
+        haptic('success');
+        showToast(
+          action === 'confirm'
+            ? `${reservation.contactName} confirmed`
+            : action === 'decline'
+              ? 'Request declined'
+              : `${reservation.contactName} marked as seated`,
+          action === 'decline' ? undefined : 'success',
+        );
+        await reloadData();
+      } catch (actError) {
+        showToast(actError instanceof Error ? actError.message : 'Could not update the booking');
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [haptic, reloadData, showToast],
+  );
+
+  const pending = useMemo(
+    () =>
+      reservations
+        .filter((reservation) => reservation.status === 'pending')
+        .sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`)),
+    [reservations],
+  );
+  const confirmed = useMemo(
+    () =>
+      reservations
+        .filter((reservation) => reservation.status === 'confirmed' || reservation.status === 'seated')
+        .sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`)),
+    [reservations],
+  );
+  const today = todayIso();
+  const todayCount = reservations.filter(
+    (reservation) =>
+      reservation.date === today && ['pending', 'confirmed', 'seated'].includes(reservation.status),
+  ).length;
+  const publishedEvents = events.filter((event) => event.status === 'published');
+  const upcomingEvents = useMemo(
+    () =>
+      [...events]
+        .filter((event) => event.status !== 'archived')
+        .sort((a, b) => a.startsAt.localeCompare(b.startsAt))
+        .slice(0, 3),
+    [events],
+  );
+  const bookPreview = useMemo(() => {
+    const rows = [...pending.slice(0, 3)];
+    for (const reservation of confirmed) {
+      if (rows.length >= 4) break;
+      if (rows.some((row) => row.id === reservation.id)) continue;
+      rows.push(reservation);
+    }
+    return rows;
+  }, [pending, confirmed]);
 
   if (!ready) return null;
+
+  const loading = businessesStatus === 'loading' || (businessId ? state === 'loading' : false);
+  const businessError = businessesStatus === 'error' ? businessesError : null;
+  const liveError = businessError ?? (state === 'error' ? error : null);
 
   return (
     <View style={styles.root}>
@@ -82,7 +207,7 @@ export default function BusinessManageScreen() {
         />
         <View style={styles.headerCopy}>
           <AppText variant="title">Business</AppText>
-          <AppText style={styles.headerHint}>DEMO DASHBOARD</AppText>
+          <AppText style={styles.headerHint}>LIVE DASHBOARD</AppText>
         </View>
         <IconButton
           icon="open-outline"
@@ -90,392 +215,429 @@ export default function BusinessManageScreen() {
           variant="glass"
           accessibilityLabel="View public profile"
           onPress={() =>
-            router.push({ pathname: '/business/[id]', params: { id: PUBLIC_BUSINESS_ID } })
+            business
+              ? router.push({ pathname: '/business/[id]', params: { id: business.id } })
+              : router.push('/business/register')
           }
         />
       </View>
 
       <ScrollView
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
-        <View style={styles.heroCard}>
-          <Image source={businessAccount.cover} style={StyleSheet.absoluteFill} contentFit="cover" />
-          <LinearGradient
-            colors={['rgba(4,2,3,0.2)', 'rgba(5,3,4,0.62)', 'rgba(8,8,8,0.98)']}
-            locations={[0, 0.55, 1]}
-            style={StyleSheet.absoluteFill}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => void refresh()}
+            tintColor={colors.accent}
           />
-          <View style={styles.heroTop}>
-            <View style={styles.verifiedPill}>
-              <Ionicons name="checkmark-circle" size={11} color={colors.accent} />
-              <AppText style={styles.verifiedText}>VERIFIED BUSINESS</AppText>
-            </View>
-            <View style={styles.livePill}>
-              <View style={styles.liveDot} />
-              <AppText style={styles.liveText}>OPEN NOW</AppText>
-            </View>
+        }
+        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
+        {loading && !business ? (
+          <View style={styles.loadingWrap}>
+            <AppText style={styles.loadingText}>Loading your venue…</AppText>
           </View>
-          <View style={styles.heroBottom}>
-            <AppText style={styles.heroEyebrow}>
-              {businessAccount.category.toUpperCase()} · {businessAccount.cuisine.toUpperCase()}
-            </AppText>
-            <SerifText size={34} lineHeight={37} style={styles.heroTitle}>
-              {businessAccount.name}
-            </SerifText>
-            <AppText style={styles.heroTagline} numberOfLines={1}>
-              {businessAccount.tagline}
-            </AppText>
-            <View style={styles.heroActions}>
-              <Button
-                label="Edit profile"
+        ) : null}
+
+        {!loading && !business ? (
+          <EmptyState
+            icon="storefront-outline"
+            title={businessError ? 'Could not load your venue' : 'No venue yet'}
+            message={
+              businessError ??
+              'List your restaurant, café or bar on RADIUS to manage reservations, menus and events.'
+            }
+            actionLabel={businessError ? 'Try again' : 'List your venue'}
+            onAction={() => (businessError ? void reload() : router.push('/business/register'))}
+          />
+        ) : null}
+
+        {business ? (
+          <>
+            <HeroCard business={business} />
+
+            {businesses.length > 1 ? (
+              <View style={styles.venueRow}>
+                {businesses.map((venue) => (
+                  <Pressable
+                    key={venue.id}
+                    onPress={() => {
+                      setSelectedId(venue.id);
+                      haptic();
+                    }}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: venue.id === business.id }}
+                    style={[styles.venueChip, venue.id === business.id && styles.venueChipActive]}>
+                    <AppText
+                      numberOfLines={1}
+                      style={[
+                        styles.venueChipText,
+                        venue.id === business.id && { color: colors.white },
+                      ]}>
+                      {venue.name}
+                    </AppText>
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+
+            <View style={styles.statRow}>
+              <Metric value={String(pending.length)} label="Requests" icon="hourglass-outline" />
+              <Metric value={String(todayCount)} label="Today" icon="calendar-outline" />
+              <Metric
+                value={String(publishedEvents.length)}
+                label="Events"
+                icon="ticket-outline"
+              />
+              <Metric
+                value={business.reviewCount > 0 ? business.rating.toFixed(1) : '—'}
+                label={business.reviewCount > 0 ? `${business.reviewCount} reviews` : 'Rating'}
+                icon="star-outline"
+              />
+            </View>
+
+            {liveError ? (
+              <View style={styles.errorRow}>
+                <Ionicons name="alert-circle-outline" size={14} color={colors.danger} />
+                <AppText style={styles.errorText}>{liveError}</AppText>
+                <Button label="Retry" size="sm" variant="secondary" onPress={() => void refresh()} />
+              </View>
+            ) : null}
+
+            <View style={styles.quickGrid}>
+              <QuickTile
                 icon="create-outline"
-                size="sm"
+                title="Edit profile"
+                detail="Details, cover, hours"
                 onPress={() => router.push('/business/edit')}
               />
-              <Button
-                label="New offer"
-                icon="pricetag-outline"
-                size="sm"
-                variant="secondary"
-                onPress={() => router.push('/business/new-offer')}
+              <QuickTile
+                icon="restaurant-outline"
+                title="Menu"
+                detail="Dishes & portions"
+                onPress={() => router.push('/business/menu')}
+              />
+              <QuickTile
+                icon="calendar-outline"
+                title="Reservations"
+                detail={`${pending.length} awaiting · ${confirmed.length} booked`}
+                onPress={() =>
+                  router.push({ pathname: '/business/reservations', params: { id: business.id } })
+                }
+              />
+              <QuickTile
+                icon="ticket-outline"
+                title="Events"
+                detail={`${publishedEvents.length} live`}
+                onPress={() => router.push({ pathname: '/business/events', params: { id: business.id } })}
+              />
+              <QuickTile
+                icon="qr-code-outline"
+                title="Scan tickets"
+                detail="Admit guests at the door"
+                onPress={() =>
+                  router.push({ pathname: '/business/scan', params: { businessId: business.id } })
+                }
+              />
+              <QuickTile
+                icon="open-outline"
+                title="Public profile"
+                detail="What guests see"
+                onPress={() =>
+                  router.push({ pathname: '/business/[id]', params: { id: business.id } })
+                }
+              />
+              <QuickTile
+                icon="images-outline"
+                title="Content"
+                detail="Reels & photos"
+                onPress={() =>
+                  router.push({
+                    pathname: '/business/content',
+                    params: { businessId: business.id },
+                  })
+                }
               />
             </View>
-          </View>
-        </View>
 
-        <View style={styles.statRow}>
-          <Metric value="1.2k" label="Views" icon="eye-outline" />
-          <Metric value="248" label="Saves" icon="bookmark-outline" />
-          <Metric value={String(confirmedCount + 28)} label="Bookings" icon="calendar-outline" />
-          <Metric
-            value={(publicBusiness?.rating ?? 4.8).toFixed(1)}
-            label="Rating"
-            icon="star-outline"
+            <View style={styles.sectionHeader}>
+              <View style={styles.sectionTitleWrap}>
+                <AppText style={styles.sectionEyebrow}>FRONT OF HOUSE</AppText>
+                <SerifText size={27}>The reservation book</SerifText>
+              </View>
+              <Pressable
+                onPress={() =>
+                  router.push({ pathname: '/business/reservations', params: { id: business.id } })
+                }
+                hitSlop={8}
+                accessibilityRole="button">
+                <AppText style={styles.sectionAction}>Open</AppText>
+              </Pressable>
+            </View>
+
+            {bookPreview.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <Ionicons name="calendar-outline" size={18} color={colors.textMuted} />
+                <AppText style={styles.emptyCardText}>
+                  No requests or upcoming bookings yet. New requests appear here the moment a guest
+                  books.
+                </AppText>
+              </View>
+            ) : (
+              <View style={styles.reservationList}>
+                {bookPreview.map((reservation) => (
+                  <View key={reservation.id} style={styles.reservationCard}>
+                    <View style={styles.reservationMain}>
+                      <View style={styles.timeBlock}>
+                        <AppText style={styles.timeValue}>{formatSlotLabel(reservation.time)}</AppText>
+                        <AppText style={styles.timeGuests}>
+                          {dateLabel(reservation.date)}
+                        </AppText>
+                      </View>
+                      <View style={styles.reservationCopy}>
+                        <View style={styles.reservationNameRow}>
+                          <AppText style={styles.guestName} numberOfLines={1}>
+                            {reservation.contactName}
+                          </AppText>
+                          <StatusPill status={reservation.status} />
+                        </View>
+                        <AppText style={styles.guestNote} numberOfLines={1}>
+                          {reservation.partySize}{' '}
+                          {reservation.partySize === 1 ? 'guest' : 'guests'}
+                          {reservation.occasion ? ` · ${reservation.occasion}` : ''}
+                          {reservation.specialRequests ? ` · ${reservation.specialRequests}` : ''}
+                        </AppText>
+                      </View>
+                    </View>
+
+                    {reservation.status === 'pending' ? (
+                      <View style={styles.reservationActions}>
+                        <Button
+                          label="Confirm"
+                          size="sm"
+                          loading={busyId === reservation.id}
+                          disabled={Boolean(busyId)}
+                          onPress={() => void act(reservation, 'confirm')}
+                          style={styles.actionButton}
+                        />
+                        <Button
+                          label="Decline"
+                          size="sm"
+                          variant="danger"
+                          disabled={Boolean(busyId)}
+                          onPress={() => void act(reservation, 'decline')}
+                          style={styles.actionButton}
+                        />
+                      </View>
+                    ) : reservation.status === 'confirmed' ? (
+                      <View style={styles.reservationActions}>
+                        <Button
+                          label="Mark seated"
+                          size="sm"
+                          variant="secondary"
+                          icon="checkmark-outline"
+                          loading={busyId === reservation.id}
+                          disabled={Boolean(busyId)}
+                          onPress={() => void act(reservation, 'seated')}
+                          style={styles.actionButton}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                ))}
+              </View>
+            )}
+
+            <View style={styles.sectionHeader}>
+              <View style={styles.sectionTitleWrap}>
+                <AppText style={styles.sectionEyebrow}>{'WHAT\'S ON'}</AppText>
+                <SerifText size={27}>Your events</SerifText>
+              </View>
+              <Pressable
+                onPress={() => router.push({ pathname: '/business/events', params: { id: business.id } })}
+                hitSlop={8}
+                accessibilityRole="button">
+                <AppText style={styles.sectionAction}>
+                  {events.length > 0 ? 'View all' : 'Create'}
+                </AppText>
+              </Pressable>
+            </View>
+
+            {upcomingEvents.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <Ionicons name="ticket-outline" size={18} color={colors.textMuted} />
+                <AppText style={styles.emptyCardText}>
+                  No events yet. Publish a free event and RADIUS issues a QR ticket for every guest.
+                </AppText>
+              </View>
+            ) : (
+              <View style={styles.eventList}>
+                {upcomingEvents.map((event) => (
+                  <ScalePressable
+                    key={event.id}
+                    scaleTo={0.99}
+                    onPress={() =>
+                      router.push({ pathname: '/business/event/[id]', params: { id: event.id } })
+                    }
+                    style={styles.eventCard}>
+                    <View style={styles.eventCopy}>
+                      <View style={styles.eventTitleRow}>
+                        <AppText style={styles.eventTitle} numberOfLines={1}>
+                          {event.title}
+                        </AppText>
+                        <View
+                          style={[
+                            styles.eventPill,
+                            event.status === 'published' && styles.eventPillLive,
+                            event.status === 'cancelled' && styles.eventPillDanger,
+                          ]}>
+                          <AppText style={styles.eventPillText}>
+                            {eventStatusLabel(event.status).toUpperCase()}
+                          </AppText>
+                        </View>
+                      </View>
+                      <AppText style={styles.eventMeta}>
+                        {formatEventDate(event.startsAt, event.timezone)} · {event.ticketsRemaining}{' '}
+                        left ·{' '}
+                        {event.fromPrice > 0
+                          ? `from ${formatMoney(event.fromPrice, event.currency)}`
+                          : 'Free'}
+                      </AppText>
+                    </View>
+                    <Ionicons name="chevron-forward" size={14} color={colors.textMuted} />
+                  </ScalePressable>
+                ))}
+              </View>
+            )}
+
+            <View style={styles.accountCard}>
+              <View style={styles.accountRow}>
+                <View style={styles.accountIcon}>
+                  <Ionicons name="storefront-outline" size={17} color={colors.accent} />
+                </View>
+                <View style={styles.accountCopy}>
+                  <AppText style={styles.accountLabel}>{business.name}</AppText>
+                  <AppText style={styles.accountMeta}>
+                    {business.categoryName ?? business.businessType} ·{' '}
+                    {costForTwoLabel({
+                      costForTwo: business.avgCostForTwo ?? 0,
+                      costForTwoKnown: (business.avgCostForTwo ?? 0) > 0,
+                    })}
+                  </AppText>
+                </View>
+                <IconButton
+                  icon="create-outline"
+                  size={34}
+                  iconSize={15}
+                  variant="dark"
+                  accessibilityLabel="Edit business details"
+                  onPress={() => router.push('/business/edit')}
+                />
+              </View>
+              <View style={styles.accountAddress}>
+                <Ionicons name="location-outline" size={13} color={colors.textMuted} />
+                <AppText style={styles.accountAddressText}>
+                  {composeAddress({
+                    addressLine1: business.addressLine1,
+                    addressLine2: business.addressLine2,
+                    sector: business.sector,
+                    locality: business.locality,
+                    city: business.city,
+                  })}
+                </AppText>
+              </View>
+              <View style={styles.accountAddress}>
+                <Ionicons name="time-outline" size={13} color={colors.textMuted} />
+                <AppText style={styles.accountAddressText}>
+                  {business.hours?.open && business.hours?.close
+                    ? `${business.hours.open} – ${business.hours.close}`
+                    : 'Opening hours not set'}
+                </AppText>
+              </View>
+              <View style={styles.accountAddress}>
+                <Ionicons name="call-outline" size={13} color={colors.textMuted} />
+                <AppText style={styles.accountAddressText}>
+                  {business.phone ?? 'Phone not set'}
+                </AppText>
+              </View>
+            </View>
+
+            <View style={styles.noteRow}>
+              <Ionicons name="shield-checkmark-outline" size={14} color={colors.textMuted} />
+              <AppText style={styles.noteText}>
+                Live data from your RADIUS listing. Reservation decisions, menus, events and ticket
+                scans are saved to your venue account.
+              </AppText>
+            </View>
+          </>
+        ) : null}
+      </ScrollView>
+    </View>
+  );
+}
+
+function HeroCard({ business }: { business: ManagedBusiness }) {
+  const live = business.status === 'published' && business.approvalStatus === 'approved';
+  const pendingReview = business.approvalStatus === 'pending' || business.status === 'draft';
+  return (
+    <View style={styles.heroCard}>
+      <Image
+        source={business.coverUrl ? { uri: business.coverUrl } : EMPTY_COVER}
+        style={StyleSheet.absoluteFill}
+        contentFit="cover"
+      />
+      <LinearGradient
+        colors={['rgba(4,2,3,0.2)', 'rgba(5,3,4,0.62)', 'rgba(8,8,8,0.98)']}
+        locations={[0, 0.55, 1]}
+        style={StyleSheet.absoluteFill}
+      />
+      <View style={styles.heroTop}>
+        <View style={styles.verifiedPill}>
+          <Ionicons
+            name={live ? 'checkmark-circle' : 'time-outline'}
+            size={11}
+            color={live ? colors.accent : colors.amber}
           />
+          <AppText style={[styles.verifiedText, !live && { color: colors.amber }]}>
+            {live ? 'LIVE ON RADIUS' : pendingReview ? 'IN REVIEW' : 'NOT PUBLISHED'}
+          </AppText>
         </View>
-
-        <View style={styles.quickGrid}>
-          <QuickTile
+        <View style={styles.livePill}>
+          <View
+            style={[styles.liveDot, !business.bookingAvailable && { backgroundColor: colors.textMuted }]}
+          />
+          <AppText
+            style={[styles.liveText, !business.bookingAvailable && { color: colors.textMuted }]}>
+            {business.bookingAvailable ? 'TAKING BOOKINGS' : 'WALK-INS ONLY'}
+          </AppText>
+        </View>
+      </View>
+      <View style={styles.heroBottom}>
+        <AppText style={styles.heroEyebrow}>
+          {(business.categoryName ?? business.businessType).toUpperCase()}
+          {business.cuisine ? ` · ${business.cuisine.toUpperCase()}` : ''}
+        </AppText>
+        <SerifText size={34} lineHeight={37} style={styles.heroTitle}>
+          {business.name}
+        </SerifText>
+        <AppText style={styles.heroTagline} numberOfLines={1}>
+          {business.tagline ?? business.city}
+        </AppText>
+        <View style={styles.heroActions}>
+          <Button
+            label="Edit profile"
             icon="create-outline"
-            title="Edit profile"
-            detail="Photos, hours, facilities"
+            size="sm"
             onPress={() => router.push('/business/edit')}
           />
-          <QuickTile
-            icon="pricetag-outline"
-            title="Offers"
-            detail={`${accountOffers.length} live`}
-            onPress={() => router.push('/business/new-offer')}
-          />
-          <QuickTile
+          <Button
+            label="Menu"
             icon="restaurant-outline"
-            title="Menu"
-            detail="Dishes & portions"
+            size="sm"
+            variant="secondary"
             onPress={() => router.push('/business/menu')}
-            wide
-          />
-          <QuickTile
-            icon="calendar-outline"
-            title="Reservations"
-            detail={`${pendingCount} to review`}
-            onPress={() => showToast('Reservation controls are on this screen')}
-          />
-          <QuickTile
-            icon="images-outline"
-            title="Content"
-            detail="Reels & photos"
-            onPress={() => showToast('Content publishing is not connected in this build')}
           />
         </View>
-
-        <View style={styles.sectionHeader}>
-          <View style={styles.sectionTitleWrap}>
-            <AppText style={styles.sectionEyebrow}>FRONT OF HOUSE</AppText>
-            <SerifText size={27}>The reservation book</SerifText>
-          </View>
-          <AppText style={styles.sectionHint}>SAMPLE ONLY</AppText>
-        </View>
-
-        <View style={styles.dayRow}>
-          {(['Today', 'Tomorrow'] as const).map((option) => {
-            const count = reservations.filter((reservation) => reservation.date === option).length;
-            return (
-              <Pressable
-                key={option}
-                onPress={() => setDay(option)}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: day === option }}
-                style={[styles.dayChip, day === option && styles.dayChipActive]}>
-                <AppText style={[styles.dayText, day === option && { color: colors.white }]}>
-                  {option}
-                </AppText>
-                <View style={[styles.dayCount, day === option && styles.dayCountActive]}>
-                  <AppText
-                    style={[styles.dayCountText, day === option && { color: colors.white }]}>
-                    {count}
-                  </AppText>
-                </View>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        <View style={styles.reservationList}>
-          {visibleReservations.map((reservation) => (
-            <View key={reservation.id} style={styles.reservationCard}>
-              <View style={styles.reservationMain}>
-                <View style={styles.timeBlock}>
-                  <AppText style={styles.timeValue}>{reservation.time.replace(' ', '')}</AppText>
-                  <AppText style={styles.timeGuests}>
-                    {pluralize(reservation.guests, 'guest')}
-                  </AppText>
-                </View>
-                <View style={styles.reservationCopy}>
-                  <View style={styles.reservationNameRow}>
-                    <AppText style={styles.guestName}>{reservation.guest}</AppText>
-                    <StatusBadge status={reservation.status} />
-                  </View>
-                  <AppText style={styles.guestNote} numberOfLines={1}>
-                    {reservation.note}
-                  </AppText>
-                </View>
-                <Avatar name={reservation.guest} size={34} />
-              </View>
-
-              {reservation.status === 'pending' ? (
-                <View style={styles.reservationActions}>
-                  <Button
-                    label="Confirm"
-                    size="sm"
-                    onPress={() => {
-                      updateStatus(reservation.id, 'confirmed');
-                      showToast(`${reservation.guest} confirmed`, 'success');
-                    }}
-                    style={styles.actionButton}
-                  />
-                  <Button
-                    label="Decline"
-                    size="sm"
-                    variant="danger"
-                    onPress={() => {
-                      updateStatus(reservation.id, 'declined');
-                      showToast('Demo reservation declined');
-                    }}
-                    style={styles.actionButton}
-                  />
-                </View>
-              ) : reservation.status === 'confirmed' ? (
-                <View style={styles.reservationActions}>
-                  <Button
-                    label="Mark seated"
-                    size="sm"
-                    variant="secondary"
-                    icon="checkmark-outline"
-                    onPress={() => {
-                      updateStatus(reservation.id, 'seated');
-                      showToast(`${reservation.guest} marked as seated`, 'success');
-                    }}
-                    style={styles.actionButton}
-                  />
-                  <Button
-                    label="No-show"
-                    size="sm"
-                    variant="ghost"
-                    onPress={() => {
-                      updateStatus(reservation.id, 'declined');
-                      showToast('Demo reservation marked as a no-show');
-                    }}
-                    style={styles.actionButton}
-                  />
-                </View>
-              ) : null}
-            </View>
-          ))}
-        </View>
-
-        <View style={styles.reservationNote}>
-          <Ionicons name="information-circle-outline" size={14} color={colors.textMuted} />
-          <AppText style={styles.reservationNoteText}>
-            Reservation status changes are local to this session. Guest details are fictional sample
-            data.
-          </AppText>
-        </View>
-
-        <View style={styles.sectionHeader}>
-          <View style={styles.sectionTitleWrap}>
-            <AppText style={styles.sectionEyebrow}>PROMOTIONS</AppText>
-            <SerifText size={27}>Current offers</SerifText>
-          </View>
-          <Pressable
-            onPress={() => router.push('/business/new-offer')}
-            hitSlop={8}
-            accessibilityRole="button">
-            <AppText style={styles.sectionAction}>+ New offer</AppText>
-          </Pressable>
-        </View>
-
-        <View style={styles.offerList}>
-          {accountOffers.length > 0 ? (
-            accountOffers.map((offer) => (
-              <View key={offer.id} style={styles.offerCard}>
-                <View style={styles.offerIcon}>
-                  <Ionicons name="pricetag" size={16} color={colors.white} />
-                </View>
-                <View style={styles.offerCopy}>
-                  <View style={styles.offerTitleRow}>
-                    <AppText style={styles.offerTitle}>{offer.title}</AppText>
-                    <View style={styles.offerLive}>
-                      <View style={styles.offerLiveDot} />
-                      <AppText style={styles.offerLiveText}>LIVE · DEMO</AppText>
-                    </View>
-                  </View>
-                  <AppText style={styles.offerDetail}>{offer.detail}</AppText>
-                </View>
-              </View>
-            ))
-          ) : (
-            <View style={styles.emptyOffers}>
-              <Ionicons name="pricetag-outline" size={20} color={colors.accent} />
-              <View style={styles.emptyOffersCopy}>
-                <AppText style={styles.emptyOffersTitle}>No offers yet</AppText>
-                <AppText style={styles.emptyOffersText}>
-                  Add a sample offer to see how it would appear.
-                </AppText>
-              </View>
-              <Button
-                label="Add"
-                size="sm"
-                onPress={() => router.push('/business/new-offer')}
-              />
-            </View>
-          )}
-        </View>
-
-        <View style={styles.sectionHeader}>
-          <View style={styles.sectionTitleWrap}>
-            <AppText style={styles.sectionEyebrow}>RECENTLY</AppText>
-            <SerifText size={27}>What guests said</SerifText>
-          </View>
-          <Pressable
-            onPress={() =>
-              router.push({ pathname: '/business/[id]', params: { id: PUBLIC_BUSINESS_ID } })
-            }
-            hitSlop={8}
-            accessibilityRole="button">
-            <AppText style={styles.sectionAction}>View profile</AppText>
-          </Pressable>
-        </View>
-
-        <View style={styles.reviewList}>
-          {accountReviews.slice(0, 2).map((review) => (
-            <View key={review.id} style={styles.reviewCard}>
-              <View style={styles.reviewTop}>
-                <Avatar source={review.authorAvatar} name={review.authorName} size={32} />
-                <View style={styles.reviewCopy}>
-                  <AppText style={styles.reviewName}>{review.authorName}</AppText>
-                  <AppText style={styles.reviewMeta}>
-                    {review.verified ? 'Verified visit · ' : ''}
-                    {review.dateLabel}
-                  </AppText>
-                </View>
-                <View style={styles.reviewRating}>
-                  <Ionicons name="star" size={10} color={colors.white} />
-                  <AppText style={styles.reviewRatingText}>{review.rating}</AppText>
-                </View>
-              </View>
-              <AppText style={styles.reviewText} numberOfLines={3}>
-                {review.text}
-              </AppText>
-            </View>
-          ))}
-        </View>
-
-        <View style={styles.contentCard}>
-          <View style={styles.contentCopy}>
-            <AppText style={styles.contentEyebrow}>CONTENT STUDIO</AppText>
-            <SerifText size={25}>Show the room</SerifText>
-            <AppText style={styles.contentText}>
-              Publish promotional reels, new menu launches and event announcements. Not available in
-              this first stage.
-            </AppText>
-          </View>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.contentRow}>
-            {(publicBusiness?.gallery ?? []).slice(0, 4).map((image, index) => (
-              <Pressable
-                key={index}
-                onPress={() => showToast('Content publishing is not connected in this build')}
-                style={styles.contentTile}
-                accessibilityRole="button"
-                accessibilityLabel="Promotional content preview">
-                <Image source={image} style={StyleSheet.absoluteFill} contentFit="cover" />
-                <LinearGradient
-                  colors={['rgba(8,8,8,0.02)', 'rgba(6,4,5,0.72)']}
-                  style={StyleSheet.absoluteFill}
-                />
-                {index === 0 ? (
-                  <View style={styles.reelBadge}>
-                    <Ionicons name="play" size={10} color={colors.white} />
-                    <AppText style={styles.reelText}>REEL</AppText>
-                  </View>
-                ) : null}
-              </Pressable>
-            ))}
-          </ScrollView>
-        </View>
-
-        <View style={styles.accountCard}>
-          <View style={styles.accountRow}>
-            <View style={styles.accountIcon}>
-              <Ionicons name="storefront-outline" size={17} color={colors.accent} />
-            </View>
-            <View style={styles.accountCopy}>
-              <AppText style={styles.accountLabel}>Business account</AppText>
-              <AppText style={styles.accountMeta}>
-                {businessAccount.phone} · {formatCost(businessAccount.costForTwo)} for two
-              </AppText>
-            </View>
-            <IconButton
-              icon="create-outline"
-              size={34}
-              iconSize={15}
-              variant="dark"
-              accessibilityLabel="Edit business details"
-              onPress={() => router.push('/business/edit')}
-            />
-          </View>
-          <View style={styles.accountAddress}>
-            <Ionicons name="location-outline" size={13} color={colors.textMuted} />
-            <AppText style={styles.accountAddressText}>{businessAccount.address}</AppText>
-          </View>
-          <View style={styles.accountAddress}>
-            <Ionicons name="time-outline" size={13} color={colors.textMuted} />
-            <AppText style={styles.accountAddressText}>
-              {businessAccount.hours ?? 'Opening hours not set'}
-            </AppText>
-          </View>
-          {businessAccount.facilities?.length ? (
-            <View style={styles.accountFacilities}>
-              {businessAccount.facilities.slice(0, 5).map((facility) => (
-                <View key={facility} style={styles.accountFacility}>
-                  <Ionicons name="checkmark" size={10} color={colors.accent} />
-                  <AppText style={styles.accountFacilityText}>{facility}</AppText>
-                </View>
-              ))}
-            </View>
-          ) : null}
-        </View>
-
-        <View style={styles.demoNote}>
-          <Ionicons name="flask-outline" size={14} color={colors.textMuted} />
-          <AppText style={styles.demoText}>
-            This dashboard is a visual demonstration. Insights, reservations, offers and account
-            changes are stored locally and are not connected to a live business system.
-          </AppText>
-        </View>
-      </ScrollView>
+      </View>
     </View>
   );
 }
@@ -493,7 +655,9 @@ function Metric({
     <View style={styles.metric}>
       <Ionicons name={icon} size={14} color={colors.textMuted} />
       <AppText style={styles.metricValue}>{value}</AppText>
-      <AppText style={styles.metricLabel}>{label}</AppText>
+      <AppText style={styles.metricLabel} numberOfLines={1}>
+        {label}
+      </AppText>
     </View>
   );
 }
@@ -503,41 +667,46 @@ function QuickTile({
   title,
   detail,
   onPress,
-  wide,
 }: {
   icon: keyof typeof Ionicons.glyphMap;
   title: string;
   detail: string;
   onPress: () => void;
-  wide?: boolean;
 }) {
   return (
     <ScalePressable
       onPress={onPress}
       scaleTo={0.97}
-      style={[styles.quickTile, wide && styles.quickTileWide]}
+      style={styles.quickTile}
       accessibilityRole="button"
       accessibilityLabel={`${title}, ${detail}`}>
       <View style={styles.quickIcon}>
         <Ionicons name={icon} size={17} color={colors.accent} />
       </View>
       <AppText style={styles.quickTitle}>{title}</AppText>
-      <AppText style={styles.quickDetail}>{detail}</AppText>
+      <AppText style={styles.quickDetail} numberOfLines={1}>
+        {detail}
+      </AppText>
     </ScalePressable>
   );
 }
 
-function StatusBadge({ status }: { status: ReservationStatus }) {
-  const config = {
-    pending: { label: 'PENDING', color: colors.amber, bg: colors.amberSoft },
-    confirmed: { label: 'CONFIRMED', color: colors.accent, bg: colors.accentFaint },
-    declined: { label: 'DECLINED', color: colors.danger, bg: colors.dangerSoft },
-    seated: { label: 'SEATED', color: colors.blue, bg: 'rgba(138,180,255,0.08)' },
-  }[status];
-
+function StatusPill({ status }: { status: ReservationStatus }) {
+  const config: Record<string, { color: string; bg: string }> = {
+    pending: { color: colors.amber, bg: colors.amberSoft },
+    confirmed: { color: colors.accent, bg: colors.accentFaint },
+    seated: { color: colors.blue, bg: 'rgba(138,180,255,0.08)' },
+    completed: { color: colors.textMuted, bg: colors.surfaceRaised },
+    cancelled: { color: colors.danger, bg: colors.dangerSoft },
+    declined: { color: colors.danger, bg: colors.dangerSoft },
+    no_show: { color: colors.danger, bg: colors.dangerSoft },
+  };
+  const tone = config[status] ?? config.completed;
   return (
-    <View style={[styles.statusPill, { backgroundColor: config.bg }]}>
-      <AppText style={[styles.statusText, { color: config.color }]}>{config.label}</AppText>
+    <View style={[styles.statusPill, { backgroundColor: tone.bg }]}>
+      <AppText style={[styles.statusText, { color: tone.color }]}>
+        {statusLabel(status).toUpperCase()}
+      </AppText>
     </View>
   );
 }
@@ -566,6 +735,15 @@ const styles = StyleSheet.create({
   },
   content: {
     paddingTop: 12,
+  },
+  loadingWrap: {
+    paddingVertical: 60,
+    alignItems: 'center',
+  },
+  loadingText: {
+    fontFamily: fonts.medium,
+    fontSize: 11.5,
+    color: colors.textSecondary,
   },
   heroCard: {
     marginHorizontal: spacing.lg,
@@ -651,6 +829,32 @@ const styles = StyleSheet.create({
     gap: 8,
     marginTop: 13,
   },
+  venueRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: spacing.lg,
+    marginTop: 12,
+  },
+  venueChip: {
+    flex: 1,
+    height: 36,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  venueChipActive: {
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
+  },
+  venueChipText: {
+    fontFamily: fonts.semibold,
+    fontSize: 10,
+    color: colors.textSecondary,
+  },
   statRow: {
     flexDirection: 'row',
     gap: 7,
@@ -679,6 +883,24 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     color: colors.textMuted,
   },
+  errorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: spacing.lg,
+    marginTop: 12,
+    padding: 10,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.dangerSoft,
+    backgroundColor: colors.dangerSoft,
+  },
+  errorText: {
+    flex: 1,
+    fontFamily: fonts.medium,
+    fontSize: 9.5,
+    color: colors.danger,
+  },
   quickGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -695,9 +917,6 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     backgroundColor: colors.surface,
     gap: 3,
-  },
-  quickTileWide: {
-    width: '100%',
   },
   quickIcon: {
     width: 32,
@@ -737,59 +956,27 @@ const styles = StyleSheet.create({
     color: colors.accent,
     marginBottom: 5,
   },
-  sectionHint: {
-    fontFamily: fonts.bold,
-    fontSize: 7,
-    letterSpacing: 0.8,
-    color: colors.textMuted,
-  },
   sectionAction: {
     fontFamily: fonts.bold,
     fontSize: 9,
     color: colors.accent,
   },
-  dayRow: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: spacing.lg,
-    marginBottom: 12,
-  },
-  dayChip: {
-    flex: 1,
-    height: 40,
+  emptyCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-    borderRadius: radii.pill,
+    gap: 10,
+    marginHorizontal: spacing.lg,
+    padding: 14,
+    borderRadius: radii.lg,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.surfaceSoft,
   },
-  dayChipActive: {
-    backgroundColor: colors.accent,
-    borderColor: colors.accent,
-  },
-  dayText: {
-    fontFamily: fonts.bold,
-    fontSize: 11,
-    color: colors.textSecondary,
-  },
-  dayCount: {
-    minWidth: 19,
-    height: 19,
-    paddingHorizontal: 5,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surfaceRaised,
-  },
-  dayCountActive: {
-    backgroundColor: 'rgba(0,0,0,0.12)',
-  },
-  dayCountText: {
-    fontFamily: fonts.bold,
-    fontSize: 8.5,
+  emptyCardText: {
+    flex: 1,
+    fontFamily: fonts.regular,
+    fontSize: 9.5,
+    lineHeight: 14.5,
     color: colors.textMuted,
   },
   reservationList: {
@@ -810,12 +997,12 @@ const styles = StyleSheet.create({
     gap: 11,
   },
   timeBlock: {
-    width: 60,
+    width: 66,
     gap: 1,
   },
   timeValue: {
     fontFamily: fonts.bold,
-    fontSize: 13,
+    fontSize: 12,
     letterSpacing: -0.2,
     color: colors.text,
   },
@@ -834,9 +1021,15 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   guestName: {
+    flexShrink: 1,
     fontFamily: fonts.semibold,
     fontSize: 11.5,
     color: colors.text,
+  },
+  guestNote: {
+    fontFamily: fonts.regular,
+    fontSize: 8.5,
+    color: colors.textMuted,
   },
   statusPill: {
     borderRadius: radii.pill,
@@ -848,222 +1041,65 @@ const styles = StyleSheet.create({
     fontSize: 6,
     letterSpacing: 0.6,
   },
-  guestNote: {
-    fontFamily: fonts.regular,
-    fontSize: 8.5,
-    color: colors.textMuted,
-  },
   reservationActions: {
     flexDirection: 'row',
     gap: 7,
-    paddingLeft: 71,
+    paddingLeft: 77,
   },
   actionButton: {
     flex: 1,
   },
-  reservationNote: {
-    flexDirection: 'row',
-    gap: 6,
-    paddingHorizontal: spacing.lg,
-    marginTop: 10,
-  },
-  reservationNoteText: {
-    flex: 1,
-    fontFamily: fonts.regular,
-    fontSize: 8.5,
-    lineHeight: 13,
-    color: colors.textMuted,
-  },
-  offerList: {
+  eventList: {
     paddingHorizontal: spacing.lg,
     gap: 8,
   },
-  offerCard: {
+  eventCard: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 11,
+    alignItems: 'center',
+    gap: 10,
     padding: 12,
     borderRadius: radii.lg,
     borderWidth: 1,
-    borderColor: 'rgba(208,0,50,0.18)',
-    backgroundColor: colors.accentFaint,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceSoft,
   },
-  offerIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 11,
-    backgroundColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  offerCopy: {
+  eventCopy: {
     flex: 1,
     gap: 3,
   },
-  offerTitleRow: {
+  eventTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
   },
-  offerTitle: {
+  eventTitle: {
     flex: 1,
-    fontFamily: fonts.bold,
-    fontSize: 11.5,
-    color: colors.text,
-  },
-  offerLive: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-  },
-  offerLiveDot: {
-    width: 4,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.accent,
-  },
-  offerLiveText: {
-    fontFamily: fonts.bold,
-    fontSize: 6,
-    letterSpacing: 0.5,
-    color: colors.accent,
-  },
-  offerDetail: {
-    fontFamily: fonts.regular,
-    fontSize: 9,
-    lineHeight: 13.5,
-    color: colors.textMuted,
-  },
-  emptyOffers: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 11,
-    padding: 13,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceSoft,
-  },
-  emptyOffersCopy: {
-    flex: 1,
-    gap: 2,
-  },
-  emptyOffersTitle: {
     fontFamily: fonts.semibold,
-    fontSize: 11.5,
+    fontSize: 12,
     color: colors.text,
   },
-  emptyOffersText: {
-    fontFamily: fonts.regular,
-    fontSize: 9,
-    color: colors.textMuted,
-  },
-  reviewList: {
-    paddingHorizontal: spacing.lg,
-    gap: 8,
-  },
-  reviewCard: {
-    padding: 12,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceSoft,
-    gap: 8,
-  },
-  reviewTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-  },
-  reviewCopy: {
-    flex: 1,
-    gap: 1,
-  },
-  reviewName: {
-    fontFamily: fonts.semibold,
-    fontSize: 11,
-    color: colors.text,
-  },
-  reviewMeta: {
-    fontFamily: fonts.regular,
-    fontSize: 8.5,
-    color: colors.textMuted,
-  },
-  reviewRating: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    backgroundColor: colors.accent,
+  eventPill: {
     borderRadius: radii.pill,
-    paddingHorizontal: 7,
-    paddingVertical: 4,
-  },
-  reviewRatingText: {
-    fontFamily: fonts.extrabold,
-    fontSize: 8,
-    color: colors.white,
-  },
-  reviewText: {
-    fontFamily: fonts.regular,
-    fontSize: 10,
-    lineHeight: 15.5,
-    color: colors.textSecondary,
-  },
-  contentCard: {
-    marginHorizontal: spacing.lg,
-    marginTop: 28,
-    paddingTop: 15,
-    borderRadius: radii.xl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-    overflow: 'hidden',
-  },
-  contentCopy: {
-    paddingHorizontal: 15,
-    gap: 3,
-  },
-  contentEyebrow: {
-    fontFamily: fonts.bold,
-    fontSize: 7.5,
-    letterSpacing: 1.1,
-    color: colors.accent,
-  },
-  contentText: {
-    marginTop: 2,
-    fontFamily: fonts.regular,
-    fontSize: 9.5,
-    lineHeight: 14.5,
-    color: colors.textMuted,
-  },
-  contentRow: {
-    gap: 7,
-    padding: 15,
-  },
-  contentTile: {
-    width: 92,
-    height: 116,
-    borderRadius: radii.md,
-    overflow: 'hidden',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
     backgroundColor: colors.surfaceRaised,
   },
-  reelBadge: {
-    position: 'absolute',
-    left: 7,
-    top: 7,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent,
-    paddingHorizontal: 6,
-    paddingVertical: 4,
+  eventPillLive: {
+    backgroundColor: colors.accentFaint,
   },
-  reelText: {
-    fontFamily: fonts.extrabold,
+  eventPillDanger: {
+    backgroundColor: colors.dangerSoft,
+  },
+  eventPillText: {
+    fontFamily: fonts.bold,
     fontSize: 6,
     letterSpacing: 0.6,
-    color: colors.white,
+    color: colors.textSecondary,
+  },
+  eventMeta: {
+    fontFamily: fonts.regular,
+    fontSize: 8.5,
+    color: colors.textMuted,
   },
   accountCard: {
     marginHorizontal: spacing.lg,
@@ -1116,28 +1152,7 @@ const styles = StyleSheet.create({
     lineHeight: 14,
     color: colors.textMuted,
   },
-  accountFacilities: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  accountFacility: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    borderRadius: radii.pill,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceRaised,
-    paddingHorizontal: 7,
-    paddingVertical: 4,
-  },
-  accountFacilityText: {
-    fontFamily: fonts.medium,
-    fontSize: 7.5,
-    color: colors.textSecondary,
-  },
-  demoNote: {
+  noteRow: {
     flexDirection: 'row',
     gap: 7,
     marginHorizontal: spacing.lg,
@@ -1146,7 +1161,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: colors.border,
   },
-  demoText: {
+  noteText: {
     flex: 1,
     fontFamily: fonts.regular,
     fontSize: 9.5,

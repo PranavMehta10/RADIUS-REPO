@@ -3,6 +3,7 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
+import { useEffect, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BusinessCard } from '@/components/business/BusinessCard';
@@ -13,13 +14,23 @@ import { SectionHeader } from '@/components/ui/SectionHeader';
 import { ScalePressable } from '@/components/ui/ScalePressable';
 import { useToast } from '@/components/ui/Toast';
 import { Wordmark } from '@/components/ui/Wordmark';
+import type { Business } from '@/types';
+import { listPublishedBusinesses } from '@/lib/businessApi';
 import { DEMO_ORDERS } from '@/data/account';
-import { BUSINESSES, getBusiness } from '@/data/businesses';
+import { getBusiness } from '@/data/businesses';
+import { useRequireAuth } from '@/lib/useRequireAuth';
+import type { TicketOrder } from '@/lib/eventModel';
 import { useApp } from '@/lib/AppContext';
+import { fetchMyTicketOrders } from '@/lib/eventApi';
 import { formatBookingDate } from '@/lib/utils';
 import { colors, fonts, layout, radii, shadows, spacing } from '@/theme';
 
 export default function ProfileScreen() {
+
+  // Hooks must be called in the same order on every render.
+  const ready = useRequireAuth('/me/tickets');
+  const [orders, setOrders] = useState<TicketOrder[]>([]);
+
   const insets = useSafeAreaInsets();
   const {
     authReady,
@@ -33,6 +44,28 @@ export default function ProfileScreen() {
     signOut,
   } = useApp();
   const { showToast } = useToast();
+  const [businesses, setBusinesses] = useState<Business[]>([]);
+
+  useEffect(() => {
+    listPublishedBusinesses().then(setBusinesses).catch(() => setBusinesses([]));
+  }, []);
+
+  useEffect(() => {
+    // Ticket orders only ever render for a signed-in customer, so there is
+    // nothing to clear here — they are simply refetched on the next sign-in.
+    if (!isAuthenticated) return;
+    let active = true;
+    fetchMyTicketOrders()
+      .then((next) => {
+        if (active) setOrders(next);
+      })
+      .catch(() => {
+        if (active) setOrders([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated]);
 
   if (!authReady || !profileReady) {
     return (
@@ -45,13 +78,15 @@ export default function ProfileScreen() {
   if (!isAuthenticated) {
     return <GuestProfile topInset={Math.max(insets.top, 14) + 4} />;
   }
-
-  const upcoming = bookings
-    .filter((booking) => booking.status === 'confirmed')
-    .sort((a, b) => a.date.localeCompare(b.date));
+  const upcoming = bookings.filter((booking) => booking.status === 'confirmed');
   const nextBooking = upcoming[0];
-  const nextBusiness = nextBooking ? getBusiness(nextBooking.businessId) : undefined;
-  const savedBusinesses = BUSINESSES.filter((business) => savedBusinessIds.includes(business.id));
+  // Live listings and bundled demo listings share the same saved/booking ids.
+  const nextBusiness = nextBooking
+    ? (businesses.find((b) => b.id === nextBooking.businessId) ?? getBusiness(nextBooking.businessId))
+    : undefined;
+  const savedBusinesses = savedBusinessIds
+    .map((savedId) => businesses.find((business) => business.id === savedId) ?? getBusiness(savedId))
+    .filter((business): business is Business => Boolean(business));
   const myReviews = reviews.filter((review) => review.authorName === profile.name);
   const progress = Math.min(1, profile.points / profile.nextTierPoints);
 
@@ -145,6 +180,12 @@ export default function ProfileScreen() {
             value={myReviews.length}
             label="Reviews"
             onPress={() => router.push('/me/reviews')}
+          />
+          <Stat
+            icon="ticket-outline"
+            value={orders.length}
+            label="Tickets"
+            onPress={() => router.push('/me/tickets')}
           />
           <Stat
             icon="bag-handle-outline"

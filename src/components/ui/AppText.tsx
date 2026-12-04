@@ -60,9 +60,9 @@ export function SerifText({
         {
           fontFamily: italic ? fonts.displayItalic : fonts.display,
           fontSize: size,
-          lineHeight: lineHeight ?? Math.round(size * 1.04),
+          lineHeight: lineHeight ?? Math.round(size * 1.06),
           color,
-          letterSpacing: -0.5,
+          letterSpacing: -0.2,
         },
         align ? { textAlign: align } : null,
         style,
